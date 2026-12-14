@@ -1,0 +1,19 @@
+{
+  "description": "Board Game Sandbox \u2014 generic table, generic movements, per-turn ledger; interpretation belongs to the players and the AI GM. Vanilla JS, no dependencies.",
+  "name": "board-game-sandbox-app",
+  "private": true,
+  "scripts": {
+    "start": "node local/server.js",
+    "test": "node test/e2e.js",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:local": "wrangler d1 execute bgs --local --file=worker/schema.sql",
+    "db:remote": "wrangler d1 execute bgs --remote --file=worker/schema.sql",
+    "test:cf": "echo 'Start `npm run dev` in another terminal, then: BGS_BASE_URL=http://127.0.0.1:8787 node test/e2e.js'"
+  },
+  "type": "module",
+  "version": "0.2.0",
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  }
+}

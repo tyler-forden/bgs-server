@@ -1,0 +1,38 @@
+# Board Game Sandbox — Wrangler config.
+# Lives at the app root so `wrangler dev` / `wrangler deploy` / `wrangler d1`
+# are all run from this directory (see DEPLOY.md). Not needed for local play
+# via Node: `node local/server.js` runs the same API with no account.
+name = "board-game-sandbox"
+main = "worker/worker.js"
+compatibility_date = "2025-06-01"
+
+# Front end: Workers Static Assets. The files in web/ are served by the same
+# Worker deployment — a request that matches a file in web/ is served
+# directly, everything else (i.e. /api/...) falls through to worker.js.
+# No binding is declared, so the Worker code never has to touch assets.
+[assets]
+directory = "./web"
+
+# One Durable Object per table. SQLite-backed class (free-tier eligible) —
+# on the free plan only SQLite-backed Durable Objects are available, so this
+# must stay as new_sqlite_classes, not the KV-backed form.
+[[durable_objects.bindings]]
+name = "TABLE"
+class_name = "TableObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TableObject"]
+
+# Directory database (setups + tables listing only; table data lives in the
+# Durable Objects). Create it with:
+#   wrangler d1 create bgs
+# then replace the database_id below with the id that command prints, and
+# apply the schema:
+#   wrangler d1 execute bgs --remote --file=worker/schema.sql
+# For `wrangler dev` the id is ignored — D1 is emulated locally — so the
+# placeholder is fine until you deploy.
+[[d1_databases]]
+binding = "DB"
+database_name = "bgs"
+database_id = "00000000-0000-0000-0000-000000000000" # <-- replace with the id from `wrangler d1 create bgs`

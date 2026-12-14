@@ -1,0 +1,3570 @@
+{
+ "id": "splendor",
+ "name": "Splendor",
+ "meta": {
+  "source": "Card data: seal256/splendor assets/cards.csv (github.com/seal256/splendor), cross-validated as an identical multiset against andrzejchmura/splendor src/cards.json — 90 cards (40/30/20). Nobles: the NOBLES list in seal256/splendor pysplendor/splendor.py (10 nobles, 3 prestige each).",
+  "generatedBy": "setups/build-splendor.mjs — regenerate with: node setups/build-splendor.mjs",
+  "notes": "Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components' `at` placements are presentation data for the zoomable board view; the counters deliberately carry no placement (side panel)."
+ },
+ "brief": "Splendor — 2 players. A race to 15 prestige points.\n\nTHE TABLE\n- Bank: six gem supplies (4 tokens per colour, 5 gold). Gold is wild — it pays as any colour.\n- Decks: Tier I / II / III decks are stacks — drawing deals the top card. Four face-up slots per tier.\n- Nobles: three noble tiles face up. A noble's pips are the card BONUSES it requires (not tokens); a noble is worth 3 prestige.\n- Side-panel counters are the record of held gems: each player has a gem counter per colour and a prestige counter. Taking or paying gems is recorded as counter_changed movements. A colour's available count is its bank pool minus both players' held counters of that colour (gold likewise).\n\nA TURN — one action, then play passes:\n1. Take gems: EITHER 3 tokens of different colours, OR 2 of one colour if that colour's available count is at least 4 before taking. Adjust your gem counters.\n2. Buy a card: take one face-up card or one of your reserved cards. Its cost is paid from your held gems; each bought card you own gives a permanent bonus of its colour, paying 1 of that colour toward every cost (bonuses are never spent); gold covers any shortfall. Move the card to your bought-cards area, lower your gem counters by the tokens you actually paid, raise your prestige counter by the card's points, and refill the empty face-up slot from that tier's deck (spawn from the deck supply into the slot).\n3. Reserve a card: move one face-up card — or draw the top card of a deck — into your reserved area (maximum 3 reserved), and take 1 gold if any is available (+1 gold counter). Refill any face-up slot you took from.\n\nHAND LIMIT: after your action, if you hold more than 10 gems in total, return the excess (lower your counters) as part of the same turn.\n\nNOBLES: at the end of your turn, if your bought cards' bonuses meet a face-up noble's requirements, that noble visits you: move its tile to your bought-cards area and add 3 to your prestige counter. At most one noble per turn; if two qualify, the player chooses (annotate the choice).\n\nWINNING: the first player to reach 15 prestige triggers the final round — play continues until both players have had the same number of turns, then the most prestige wins. Tie-break: fewer bought cards wins; still tied is a draw.\n\nGM DUTIES (GM-run tables): approve each submitted turn after checking it against the rules above (one action per turn; takes within the available pool; payments cover the cost after bonuses, gold wild; the hand limit observed). Track nothing the table doesn't show — the counters, zones and ledger are the whole record. Refill face-up slots and move noble tiles as part of the approved turn when the player's own movements didn't. Pass play with the current_turn marker. When the game ends, annotate the winner and the final prestige scores.",
+ "seats": [
+  {
+   "id": "P1",
+   "label": "Player 1"
+  },
+  {
+   "id": "P2",
+   "label": "Player 2"
+  }
+ ],
+ "events": [
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "table-board",
+     "kind": "board",
+     "label": "Splendor table",
+     "width": 16,
+     "height": 23
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "gem-emerald",
+     "kind": "supply",
+     "label": "Emerald gems",
+     "count": 4,
+     "piece": {
+      "kind": "gem",
+      "label": "Emerald",
+      "color": "#1a9e54",
+      "image": "/assets/splendor/gems/emerald.svg"
+     },
+     "at": {
+      "x": 13.5,
+      "y": 0,
+      "w": 2.5,
+      "h": 2.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "gem-sapphire",
+     "kind": "supply",
+     "label": "Sapphire gems",
+     "count": 4,
+     "piece": {
+      "kind": "gem",
+      "label": "Sapphire",
+      "color": "#2569c4",
+      "image": "/assets/splendor/gems/sapphire.svg"
+     },
+     "at": {
+      "x": 13.5,
+      "y": 2.75,
+      "w": 2.5,
+      "h": 2.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "gem-ruby",
+     "kind": "supply",
+     "label": "Ruby gems",
+     "count": 4,
+     "piece": {
+      "kind": "gem",
+      "label": "Ruby",
+      "color": "#cf2e35",
+      "image": "/assets/splendor/gems/ruby.svg"
+     },
+     "at": {
+      "x": 13.5,
+      "y": 5.5,
+      "w": 2.5,
+      "h": 2.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "gem-diamond",
+     "kind": "supply",
+     "label": "Diamond gems",
+     "count": 4,
+     "piece": {
+      "kind": "gem",
+      "label": "Diamond",
+      "color": "#7d94a8",
+      "image": "/assets/splendor/gems/diamond.svg"
+     },
+     "at": {
+      "x": 13.5,
+      "y": 8.25,
+      "w": 2.5,
+      "h": 2.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "gem-onyx",
+     "kind": "supply",
+     "label": "Onyx gems",
+     "count": 4,
+     "piece": {
+      "kind": "gem",
+      "label": "Onyx",
+      "color": "#2b2b30",
+      "image": "/assets/splendor/gems/onyx.svg"
+     },
+     "at": {
+      "x": 13.5,
+      "y": 11,
+      "w": 2.5,
+      "h": 2.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "gem-gold",
+     "kind": "supply",
+     "label": "Gold gems (wild)",
+     "count": 5,
+     "piece": {
+      "kind": "gem",
+      "label": "Gold",
+      "color": "#d9a41c",
+      "image": "/assets/splendor/gems/gold.svg"
+     },
+     "at": {
+      "x": 13.5,
+      "y": 13.75,
+      "w": 2.5,
+      "h": 2.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "deck-1",
+     "kind": "supply",
+     "label": "Tier I deck",
+     "piece": {
+      "kind": "card-back",
+      "label": "Tier I",
+      "color": "#2e7d46",
+      "image": "/assets/splendor/backs/card-back-1.svg"
+     },
+     "pieces": [
+      {
+       "kind": "card",
+       "label": "Tier I · Ruby",
+       "tier": 1,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Ruby",
+       "tier": 1,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Ruby",
+       "tier": 1,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Diamond",
+       "tier": 1,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 4,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Emerald",
+       "tier": 1,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "onyx",
+         "count": 4,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Diamond",
+       "tier": 1,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Onyx",
+       "tier": 1,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Sapphire",
+       "tier": 1,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "ruby",
+         "count": 4,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Onyx",
+       "tier": 1,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Diamond",
+       "tier": 1,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Sapphire",
+       "tier": 1,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Sapphire",
+       "tier": 1,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Sapphire",
+       "tier": 1,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Onyx",
+       "tier": 1,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Emerald",
+       "tier": 1,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Sapphire",
+       "tier": 1,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Onyx",
+       "tier": 1,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Diamond",
+       "tier": 1,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Emerald",
+       "tier": 1,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Diamond",
+       "tier": 1,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Sapphire",
+       "tier": 1,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Emerald",
+       "tier": 1,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Onyx",
+       "tier": 1,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 4,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Emerald",
+       "tier": 1,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Sapphire",
+       "tier": 1,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Emerald",
+       "tier": 1,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Diamond",
+       "tier": 1,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Diamond",
+       "tier": 1,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Diamond",
+       "tier": 1,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Emerald",
+       "tier": 1,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Emerald",
+       "tier": 1,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Ruby",
+       "tier": 1,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Ruby",
+       "tier": 1,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Ruby",
+       "tier": 1,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Onyx",
+       "tier": 1,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Onyx",
+       "tier": 1,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Sapphire",
+       "tier": 1,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Ruby",
+       "tier": 1,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 4,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Onyx",
+       "tier": 1,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier I · Ruby",
+       "tier": 1,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 0,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      }
+     ],
+     "at": {
+      "x": 0,
+      "y": 15.5,
+      "w": 2,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "deck-2",
+     "kind": "supply",
+     "label": "Tier II deck",
+     "piece": {
+      "kind": "card-back",
+      "label": "Tier II",
+      "color": "#c99612",
+      "image": "/assets/splendor/backs/card-back-2.svg"
+     },
+     "pieces": [
+      {
+       "kind": "card",
+       "label": "Tier II · Diamond",
+       "tier": 2,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Sapphire",
+       "tier": 2,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 1,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 4,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Onyx",
+       "tier": 2,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Onyx",
+       "tier": 2,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 1,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 4,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Onyx",
+       "tier": 2,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 5,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Ruby",
+       "tier": 2,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Sapphire",
+       "tier": 2,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Emerald",
+       "tier": 2,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 5,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Ruby",
+       "tier": 2,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "ruby",
+         "count": 6,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Ruby",
+       "tier": 2,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 1,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 4,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Emerald",
+       "tier": 2,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 6,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Emerald",
+       "tier": 2,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Ruby",
+       "tier": 2,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "onyx",
+         "count": 5,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Emerald",
+       "tier": 2,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 5,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Diamond",
+       "tier": 2,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Sapphire",
+       "tier": 2,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 6,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Diamond",
+       "tier": 2,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "ruby",
+         "count": 5,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Diamond",
+       "tier": 2,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 6,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Onyx",
+       "tier": 2,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 5,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Onyx",
+       "tier": 2,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "onyx",
+         "count": 6,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Emerald",
+       "tier": 2,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 2,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Ruby",
+       "tier": 2,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 2,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Sapphire",
+       "tier": 2,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 5,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Emerald",
+       "tier": 2,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 4,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 1,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Diamond",
+       "tier": 2,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 1,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 4,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Sapphire",
+       "tier": 2,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 5,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Onyx",
+       "tier": 2,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 2,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Diamond",
+       "tier": 2,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "ruby",
+         "count": 5,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Ruby",
+       "tier": 2,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 2,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 5,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier II · Sapphire",
+       "tier": 2,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 1,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 2,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 2,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      }
+     ],
+     "at": {
+      "x": 0,
+      "y": 11.75,
+      "w": 2,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "deck-3",
+     "kind": "supply",
+     "label": "Tier III deck",
+     "piece": {
+      "kind": "card-back",
+      "label": "Tier III",
+      "color": "#2456a8",
+      "image": "/assets/splendor/backs/card-back-3.svg"
+     },
+     "pieces": [
+      {
+       "kind": "card",
+       "label": "Tier III · Ruby",
+       "tier": 3,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 5,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Ruby",
+       "tier": 3,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 6,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Sapphire",
+       "tier": 3,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 5,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 7,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Ruby",
+       "tier": 3,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 5,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 7,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Diamond",
+       "tier": 3,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 6,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Emerald",
+       "tier": 3,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 5,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 7,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Diamond",
+       "tier": 3,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "onyx",
+         "count": 7,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Emerald",
+       "tier": 3,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 5,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Diamond",
+       "tier": 3,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 5,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 7,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Ruby",
+       "tier": 3,
+       "bonus": {
+        "gem": "ruby",
+        "color": "#cf2e35",
+        "image": "/assets/splendor/gems/ruby.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 7,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Sapphire",
+       "tier": 3,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 6,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Sapphire",
+       "tier": 3,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 5,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Diamond",
+       "tier": 3,
+       "bonus": {
+        "gem": "diamond",
+        "color": "#7d94a8",
+        "image": "/assets/splendor/gems/diamond.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 5,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Onyx",
+       "tier": 3,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 6,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Emerald",
+       "tier": 3,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 6,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Onyx",
+       "tier": 3,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 5,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Emerald",
+       "tier": 3,
+       "bonus": {
+        "gem": "emerald",
+        "color": "#1a9e54",
+        "image": "/assets/splendor/gems/emerald.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 7,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Onyx",
+       "tier": 3,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 5,
+       "cost": [
+        {
+         "gem": "ruby",
+         "count": 7,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Sapphire",
+       "tier": 3,
+       "bonus": {
+        "gem": "sapphire",
+        "color": "#2569c4",
+        "image": "/assets/splendor/gems/sapphire.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 7,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        }
+       ]
+      },
+      {
+       "kind": "card",
+       "label": "Tier III · Onyx",
+       "tier": 3,
+       "bonus": {
+        "gem": "onyx",
+        "color": "#2b2b30",
+        "image": "/assets/splendor/gems/onyx.svg"
+       },
+       "points": 4,
+       "cost": [
+        {
+         "gem": "ruby",
+         "count": 7,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      }
+     ],
+     "at": {
+      "x": 0,
+      "y": 8,
+      "w": 2,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "noble-deck",
+     "kind": "supply",
+     "label": "Nobles deck",
+     "piece": {
+      "kind": "noble-back",
+      "label": "Noble",
+      "color": "#4a2d6e",
+      "image": "/assets/splendor/backs/noble-back.svg"
+     },
+     "pieces": [
+      {
+       "kind": "noble",
+       "label": "Noble 8",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "noble",
+       "label": "Noble 10",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "noble",
+       "label": "Noble 6",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "noble",
+       "label": "Noble 1",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "emerald",
+         "count": 4,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 4,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        }
+       ]
+      },
+      {
+       "kind": "noble",
+       "label": "Noble 3",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 4,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 4,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        }
+       ]
+      },
+      {
+       "kind": "noble",
+       "label": "Noble 9",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "ruby",
+         "count": 3,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 3,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "noble",
+       "label": "Noble 7",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 3,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "sapphire",
+         "count": 3,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 3,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      },
+      {
+       "kind": "noble",
+       "label": "Noble 4",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "diamond",
+         "count": 4,
+         "color": "#7d94a8",
+         "image": "/assets/splendor/gems/diamond.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 4,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "noble",
+       "label": "Noble 5",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "ruby",
+         "count": 4,
+         "color": "#cf2e35",
+         "image": "/assets/splendor/gems/ruby.svg"
+        },
+        {
+         "gem": "onyx",
+         "count": 4,
+         "color": "#2b2b30",
+         "image": "/assets/splendor/gems/onyx.svg"
+        }
+       ]
+      },
+      {
+       "kind": "noble",
+       "label": "Noble 2",
+       "points": 3,
+       "cost": [
+        {
+         "gem": "sapphire",
+         "count": 4,
+         "color": "#2569c4",
+         "image": "/assets/splendor/gems/sapphire.svg"
+        },
+        {
+         "gem": "emerald",
+         "count": 4,
+         "color": "#1a9e54",
+         "image": "/assets/splendor/gems/emerald.svg"
+        }
+       ]
+      }
+     ],
+     "at": {
+      "x": 0,
+      "y": 0,
+      "w": 2,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "nobles",
+     "kind": "zone",
+     "label": "Nobles",
+     "holds": "card",
+     "at": {
+      "x": 2.25,
+      "y": 0,
+      "w": 6,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-3-slot-1",
+     "kind": "zone",
+     "label": "Tier III — slot 1",
+     "holds": "card",
+     "at": {
+      "x": 2.25,
+      "y": 8,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-3-slot-2",
+     "kind": "zone",
+     "label": "Tier III — slot 2",
+     "holds": "card",
+     "at": {
+      "x": 5,
+      "y": 8,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-3-slot-3",
+     "kind": "zone",
+     "label": "Tier III — slot 3",
+     "holds": "card",
+     "at": {
+      "x": 7.75,
+      "y": 8,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-3-slot-4",
+     "kind": "zone",
+     "label": "Tier III — slot 4",
+     "holds": "card",
+     "at": {
+      "x": 10.5,
+      "y": 8,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-2-slot-1",
+     "kind": "zone",
+     "label": "Tier II — slot 1",
+     "holds": "card",
+     "at": {
+      "x": 2.25,
+      "y": 11.75,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-2-slot-2",
+     "kind": "zone",
+     "label": "Tier II — slot 2",
+     "holds": "card",
+     "at": {
+      "x": 5,
+      "y": 11.75,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-2-slot-3",
+     "kind": "zone",
+     "label": "Tier II — slot 3",
+     "holds": "card",
+     "at": {
+      "x": 7.75,
+      "y": 11.75,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-2-slot-4",
+     "kind": "zone",
+     "label": "Tier II — slot 4",
+     "holds": "card",
+     "at": {
+      "x": 10.5,
+      "y": 11.75,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-1-slot-1",
+     "kind": "zone",
+     "label": "Tier I — slot 1",
+     "holds": "card",
+     "at": {
+      "x": 2.25,
+      "y": 15.5,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-1-slot-2",
+     "kind": "zone",
+     "label": "Tier I — slot 2",
+     "holds": "card",
+     "at": {
+      "x": 5,
+      "y": 15.5,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-1-slot-3",
+     "kind": "zone",
+     "label": "Tier I — slot 3",
+     "holds": "card",
+     "at": {
+      "x": 7.75,
+      "y": 15.5,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "tier-1-slot-4",
+     "kind": "zone",
+     "label": "Tier I — slot 4",
+     "holds": "card",
+     "at": {
+      "x": 10.5,
+      "y": 15.5,
+      "w": 2.5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p1-cards",
+     "kind": "zone",
+     "label": "Player 1 — bought cards",
+     "holds": "card",
+     "at": {
+      "x": 5.25,
+      "y": 19.5,
+      "w": 7.75,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p1-reserved",
+     "kind": "zone",
+     "label": "Player 1 — reserved cards",
+     "holds": "card",
+     "at": {
+      "x": 0,
+      "y": 19.5,
+      "w": 5,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p2-cards",
+     "kind": "zone",
+     "label": "Player 2 — bought cards",
+     "holds": "card",
+     "at": {
+      "x": 0,
+      "y": 4,
+      "w": 13,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p2-reserved",
+     "kind": "zone",
+     "label": "Player 2 — reserved cards",
+     "holds": "card",
+     "at": {
+      "x": 8.5,
+      "y": 0,
+      "w": 4.75,
+      "h": 3.5
+     }
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p1-gem-emerald",
+     "kind": "counter",
+     "label": "P1 Emerald",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p1-gem-sapphire",
+     "kind": "counter",
+     "label": "P1 Sapphire",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p1-gem-ruby",
+     "kind": "counter",
+     "label": "P1 Ruby",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p1-gem-diamond",
+     "kind": "counter",
+     "label": "P1 Diamond",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p1-gem-onyx",
+     "kind": "counter",
+     "label": "P1 Onyx",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p1-gem-gold",
+     "kind": "counter",
+     "label": "P1 Gold",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p1-prestige",
+     "kind": "counter",
+     "label": "P1 Prestige",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p2-gem-emerald",
+     "kind": "counter",
+     "label": "P2 Emerald",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p2-gem-sapphire",
+     "kind": "counter",
+     "label": "P2 Sapphire",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p2-gem-ruby",
+     "kind": "counter",
+     "label": "P2 Ruby",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p2-gem-diamond",
+     "kind": "counter",
+     "label": "P2 Diamond",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p2-gem-onyx",
+     "kind": "counter",
+     "label": "P2 Onyx",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p2-gem-gold",
+     "kind": "counter",
+     "label": "P2 Gold",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "component_added",
+   "payload": {
+    "component": {
+     "id": "p2-prestige",
+     "kind": "counter",
+     "label": "P2 Prestige",
+     "value": 0,
+     "min": 0
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-1",
+    "to": {
+     "component": "tier-1-slot-1",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-1",
+    "to": {
+     "component": "tier-1-slot-2",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-1",
+    "to": {
+     "component": "tier-1-slot-3",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-1",
+    "to": {
+     "component": "tier-1-slot-4",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-2",
+    "to": {
+     "component": "tier-2-slot-1",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-2",
+    "to": {
+     "component": "tier-2-slot-2",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-2",
+    "to": {
+     "component": "tier-2-slot-3",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-2",
+    "to": {
+     "component": "tier-2-slot-4",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-3",
+    "to": {
+     "component": "tier-3-slot-1",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-3",
+    "to": {
+     "component": "tier-3-slot-2",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-3",
+    "to": {
+     "component": "tier-3-slot-3",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "deck-3",
+    "to": {
+     "component": "tier-3-slot-4",
+     "x": 0.28,
+     "y": 0.1
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "noble-deck",
+    "to": {
+     "component": "nobles",
+     "x": 0.02,
+     "y": 0.05
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "noble-deck",
+    "to": {
+     "component": "nobles",
+     "x": 0.35,
+     "y": 0.05
+    }
+   }
+  },
+  {
+   "type": "piece_spawned",
+   "payload": {
+    "fromSupply": "noble-deck",
+    "to": {
+     "component": "nobles",
+     "x": 0.68,
+     "y": 0.05
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,40 @@
+// Board Game Sandbox — API-deploy entry point.
+//
+// The Wrangler path (see DEPLOY.md) serves web/ via Workers Static Assets
+// and uses worker.js directly as the main module. The REST API upload path
+// has no static-assets step, so this entry inlines the web assets instead:
+// it serves a matching asset first and delegates everything else to the
+// real worker's fetch handler. worker.js itself is unchanged.
+//
+// The Durable Object binding requires the TableObject class to be exported
+// from the main module under that exact name — re-exported here.
+
+import worker, { TableObject } from './worker.js';
+import ASSETS from './web-assets.js';
+
+export { TableObject };
+
+const CONTENT_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
+
+function contentTypeFor(path) {
+  const dot = path.lastIndexOf('.');
+  return (dot >= 0 && CONTENT_TYPES[path.slice(dot)]) || 'application/octet-stream';
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (request.method === 'GET' && Object.prototype.hasOwnProperty.call(ASSETS, url.pathname)) {
+      return new Response(ASSETS[url.pathname], {
+        status: 200,
+        headers: { 'content-type': contentTypeFor(url.pathname === '/' ? '/index.html' : url.pathname) },
+      });
+    }
+    return worker.fetch(request, env, ctx);
+  },
+};
