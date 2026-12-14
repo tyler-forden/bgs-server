@@ -33,23 +33,34 @@ function makeEl(tag) {
   const el = {
     tagName: String(tag).toUpperCase(),
     children: [],
-    style: {},
+    // Plain property bag, plus the CSS custom-property surface the
+    // renderer uses for the card tint (stored under the property name,
+    // exactly where a real CSSStyleDeclaration would put it).
+    style: {
+      setProperty(k, v) { this[k] = v; },
+      getPropertyValue(k) { return this[k] || ''; },
+    },
     dataset: {},
     title: '',
     draggable: false,
     textContent: '',
+    parentElement: null,
+    listeners: {},
     classList: {
       add: (c) => classes.add(c),
       contains: (c) => classes.has(c),
     },
     appendChild(child) {
       this.children.push(child);
+      if (child && typeof child === 'object') child.parentElement = this;
       return child;
     },
     append(...kids) {
-      this.children.push(...kids);
+      for (const kid of kids) this.appendChild(kid);
     },
-    addEventListener() {},
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
     setAttribute() {},
   };
   Object.defineProperty(el, 'className', {
@@ -76,9 +87,26 @@ function findAll(el, pred, out = []) {
   return out;
 }
 
+// Fire a click at an element and let it bubble up the parent chain,
+// honouring stopPropagation — the slice of DOM event behaviour the
+// tap-to-drop routing relies on.
+function fireClick(el) {
+  const ev = {
+    type: 'click',
+    stopped: false,
+    stopPropagation() { this.stopped = true; },
+    preventDefault() {},
+  };
+  for (let node = el; node && !ev.stopped; node = node.parentElement) {
+    for (const fn of (node.listeners && node.listeners.click) || []) fn(ev);
+  }
+  return ev;
+}
+
 const {
-  pieceEl, supplyPieceEl, pieceColor, isCardData, boardComponentEl, placedOnBoard, BOARD_UNIT,
-  zoneComponentEl, isCardZone, tightCardLayout, CARD_W, CARD_H, CARD_PAD,
+  pieceEl, supplyPieceEl, supplyRowEl, pieceColor, isCardData, boardComponentEl, placedOnBoard, BOARD_UNIT,
+  zoneComponentEl, gridComponentEl, isCardZone, tightCardLayout, CARD_W, CARD_H, CARD_PAD, hasZonePosition,
+  dropTargetFor, ghostPieceEl, cardColor, lightTint, isPlayingCardData, zoneTitleText,
 } = await import('../web/render.js');
 
 // --- Image pieces ------------------------------------------------------------
@@ -249,6 +277,326 @@ assert(!tokenZoneEl.classList.contains('zone-tight') && !tokenZoneEl.style.width
 const offBoard = zoneElOf(zoneComponentEl(filledSlot, tightView));
 assert(!offBoard.classList.contains('zone-tight'),
   'the same card zone off a board keeps the stacked (non-tight) rendering');
+
+// --- Zone auto-arrangement -----------------------------------------------------
+// Pieces that arrive in a zone WITHOUT an in-zone position (no x/y
+// fractions — tap-to-place drops, tokens a player takes into a pool) flow
+// into a wrapping grid inside the zone instead of piling onto a fallback
+// spot. Pieces carrying a position keep it exactly, and ghosts of pending
+// GM turns follow the same rule.
+assert(hasZonePosition({ location: { component: 'z', x: 0.5, y: 0.4 } }) &&
+  !hasZonePosition({ location: { component: 'z' } }) &&
+  !hasZonePosition({ location: { component: 'z', x: 0.5 } }),
+  'a zone position needs both in-zone fractions');
+const poolZone = { kind: 'zone', id: 'pool', label: 'Player 1 — gem pool' };
+const poolPieces = [
+  { ...emerald, id: 'pg1', location: { component: 'pool' } },
+  { ...rubyGem, id: 'pg2', location: { component: 'pool' } },
+  { ...sapphireGem, id: 'pg3', location: { component: 'pool' } },
+  { ...emerald, id: 'pg4', location: { component: 'pool', x: 0.5, y: 0.4 } },
+];
+const poolGhost = { piece: { ...emerald, id: 'pg5', location: { component: 'pool' } }, own: true, actor: 'Tyler' };
+const poolView = {
+  piecesAt: (id) => (id === 'pool' ? poolPieces : []),
+  ghostsAt: (id) => (id === 'pool' ? [poolGhost] : []),
+  removedAt: () => [],
+};
+const poolEl = zoneElOf(zoneComponentEl(poolZone, poolView));
+const grid = findAll(poolEl, (n) => n.classList.contains('zone-grid'))[0];
+assert(!!grid, 'a zone holding unpositioned pieces renders the auto-arrangement grid');
+const gridPieces = grid ? findAll(grid, (n) => n.classList.contains('piece')) : [];
+assert(gridPieces.length === 4, 'the unpositioned pieces flow into the grid (3 pieces + 1 ghost)');
+assert(gridPieces.every((el) => !el.style.left && !el.style.top),
+  'grid pieces carry no absolute spot of their own');
+assert(gridPieces.filter((el) => el.classList.contains('ghost')).length === 1,
+  'a pending ghost is arranged in the grid too, where approval would leave it');
+const directPieces = poolEl.children.filter((n) => n.classList && n.classList.contains('piece'));
+assert(directPieces.length === 1 && directPieces[0].style.left === '50%' && directPieces[0].style.top === '40%',
+  'a piece carrying an in-zone position keeps it, outside the grid');
+const fieldOnlyView = {
+  piecesAt: () => [{ ...emerald, id: 'fp1', location: { component: 'field', x: 0.3, y: 0.35 } }],
+  ghostsAt: () => [], removedAt: () => [],
+};
+const fieldOnlyEl = zoneElOf(zoneComponentEl({ kind: 'zone', id: 'field', label: 'Field' }, fieldOnlyView));
+assert(findAll(fieldOnlyEl, (n) => n.classList.contains('zone-grid')).length === 0,
+  'a zone whose pieces all carry positions renders no grid (dealt pieces unchanged)');
+// On a board, a gem pool (a non-card zone) arranges its tokens in the
+// grid inside its slot — it is not a tight card frame.
+const poolBoard = { kind: 'board', id: 'b-pool', label: 'Pool board', width: 16, height: 8 };
+const boardPoolZone = { kind: 'zone', id: 'pool', label: 'Player 1 — gem pool', at: { x: 0, y: 0, w: 7.5, h: 3.5 } };
+const poolBoardEl = boardComponentEl(poolBoard, [poolBoard, boardPoolZone], {
+  piecesAt: (id) => (id === 'pool' ? poolPieces.slice(0, 3) : []),
+  ghostsAt: () => [], removedAt: () => [],
+});
+const poolSlot = findAll(poolBoardEl, (n) => n.classList.contains('board-slot'))
+  .find((s) => s.dataset.componentId === 'pool');
+const poolZoneEl = poolSlot && zoneElOf(poolSlot);
+assert(!!poolZoneEl && !poolZoneEl.classList.contains('zone-tight') &&
+  findAll(poolZoneEl, (n) => n.classList.contains('zone-grid')).length === 1,
+  'on a board, a gem pool zone arranges its tokens in the grid (not a tight card frame)');
+
+// --- Tap-to-drop routing -------------------------------------------------------
+// With tap-to-pick-up / tap-to-drop, a tap aimed at a drop zone usually
+// lands on a piece already inside it once the zone fills up. The piece's
+// tap must route to the containing drop target (completing the drop,
+// position-less), tapping the in-hand piece itself must deselect it, and
+// a tap with empty hands selects as before. The fake env below mirrors
+// web/app.js's pick-up state; the routing itself — the builders'
+// registered drop targets and the piece tap handler — is the real code.
+function tapEnv() {
+  const state = { picked: null, drops: [], toggles: [] };
+  const handlers = {};
+  const env = {
+    isPicked: (drag) => !!state.picked && state.picked.kind === drag.kind &&
+      state.picked.pieceId === drag.pieceId && state.picked.supplyId === drag.supplyId,
+    anyPicked: () => state.picked !== null,
+    completeTapDrop: (onDrop) => {
+      if (!state.picked) return false;
+      const drag = state.picked;
+      state.picked = null;
+      onDrop(drag, null);
+      return true;
+    },
+    togglePick: (drag) => {
+      state.toggles.push(drag);
+      state.picked = env.isPicked(drag) ? null : drag;
+    },
+    wireDrop: () => {},
+    zoneDrop: (comp) => (handlers[comp.id] = (drag, ev) => state.drops.push({ into: comp.id, drag, ev })),
+    gridDrop: (comp, idx) => (handlers[`${comp.id}:${idx}`] = (drag) => state.drops.push({ into: `${comp.id}:${idx}`, drag })),
+    supplyDrop: (supply) => (handlers[supply.id] = (drag) => state.drops.push({ into: supply.id, drag })),
+  };
+  return { env, state, handlers };
+}
+const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
+
+{ // A filled zone: tapping a piece inside it drops the in-hand piece there.
+  const { env, state, handlers } = tapEnv();
+  const vault = { kind: 'zone', id: 'vault', label: 'Vault' };
+  const vaultPieces = [
+    { ...emerald, id: 'v1', location: { component: 'vault' } },
+    { ...emerald, id: 'v2', location: { component: 'vault' } },
+  ];
+  const wrap = zoneComponentEl(vault, {
+    piecesAt: (id) => (id === 'vault' ? vaultPieces : []),
+    ghostsAt: () => [], removedAt: () => [],
+  }, env);
+  const pieceEls = findAll(wrap, (n) => n.classList.contains('piece'));
+  assert(pieceEls.length === 2, 'tap routing fixture: the vault holds two pieces');
+  assert(dropTargetFor(pieceEls[0]) === handlers.vault,
+    'a piece inside a zone resolves to that zone\'s registered drop handler');
+  state.picked = heldDrag;
+  fireClick(pieceEls[1]);
+  assert(state.drops.length === 1 && state.drops[0].into === 'vault' &&
+    state.drops[0].drag === heldDrag && state.drops[0].ev === null,
+    'tapping a piece inside a filled zone completes the drop into that zone (position-less)');
+  assert(state.toggles.length === 0 && state.picked === null,
+    'the routed tap neither selects the tapped piece nor keeps the old one in hand');
+}
+{ // Tapping the in-hand piece itself deselects it — no drop, no reselect.
+  const { env, state } = tapEnv();
+  const vault = { kind: 'zone', id: 'vault', label: 'Vault' };
+  const own = { ...emerald, id: 'mine', location: { component: 'vault' } };
+  const wrap = zoneComponentEl(vault, {
+    piecesAt: () => [own], ghostsAt: () => [], removedAt: () => [],
+  }, env);
+  const ownEl = findAll(wrap, (n) => n.classList.contains('piece'))[0];
+  state.picked = { kind: 'piece', pieceId: 'mine' };
+  fireClick(ownEl);
+  assert(state.drops.length === 0 && state.toggles.length === 1 && state.picked === null,
+    'tapping the picked-up piece itself deselects it');
+  // And with empty hands, a tap selects the piece as before.
+  fireClick(ownEl);
+  assert(state.toggles.length === 2 && state.picked && state.picked.pieceId === 'mine',
+    'tapping a piece with empty hands picks it up');
+}
+{ // A filled grid cell routes the same way, to that cell.
+  const { env, state } = tapEnv();
+  const grid = { kind: 'grid', id: 'g1', label: 'Grid', rows: 1, cols: 2 };
+  const cellPiece = { ...emerald, id: 'gp', location: { component: 'g1', cell: 0 } };
+  const wrap = gridComponentEl(grid, {
+    piecesAt: (id, cell) => (cell === 0 ? [cellPiece] : []),
+    ghostsAt: () => [], removedAt: () => [],
+  }, env);
+  const cellPieceEl = findAll(wrap, (n) => n.classList.contains('piece'))[0];
+  state.picked = heldDrag;
+  fireClick(cellPieceEl);
+  assert(state.drops.length === 1 && state.drops[0].into === 'g1:0' && state.drops[0].drag === heldDrag,
+    'tapping a piece inside a filled grid cell drops into that cell');
+}
+{ // The supply template sits inside the supply row's drop target: tapping
+  // it in hand returns the held piece; tapping it as the in-hand spawn
+  // deselects.
+  const { env, state } = tapEnv();
+  const supply = {
+    kind: 'supply', id: 'gem-ruby', label: 'Ruby gems', count: 4, remaining: 3,
+    piece: { kind: 'gem', label: 'Ruby', color: '#cf2e35' },
+  };
+  const row = supplyRowEl(supply, env);
+  const templateEl = findAll(row, (n) => n.classList.contains('piece'))[0];
+  state.picked = heldDrag;
+  fireClick(templateEl);
+  assert(state.drops.length === 1 && state.drops[0].into === 'gem-ruby' && state.drops[0].drag === heldDrag,
+    'tapping a supply template while holding a piece routes to the supply\'s drop target');
+  state.picked = { kind: 'spawn', supplyId: 'gem-ruby' };
+  fireClick(templateEl);
+  assert(state.drops.length === 1 && state.picked === null,
+    'tapping the in-hand supply template deselects the spawn');
+}
+{ // A piece inside no drop target at all keeps the old behaviour: the
+  // tap switches the pick-up to it.
+  const { env, state } = tapEnv();
+  const stray = pieceEl({ ...emerald, id: 'stray', location: { component: 'nowhere' } }, env);
+  state.picked = heldDrag;
+  fireClick(stray);
+  assert(state.drops.length === 0 && state.picked && state.picked.pieceId === 'stray',
+    'tapping a piece outside any drop target switches the pick-up to it');
+}
+
+{ // Draft pieces vs pending ghosts. A GM-table player's LOCAL draft is
+  // rendered through the ordinary piece builder (the draft's pieces are
+  // fed as the board's pieces) — solid, real, draggable, with NO ghost
+  // classes: locally, the player has made those moves. The ghost
+  // builder still serves a SUBMITTED turn's presentation (the GM
+  // reviewing it, and the history/replay view it is kept for).
+  const draftPiece = { ...emerald, id: 'draft-1', location: { component: 'vault' } };
+  const solidEl = pieceEl(draftPiece);
+  assert(solidEl.classList.contains('piece') && !solidEl.classList.contains('ghost') &&
+    !solidEl.classList.contains('ghost-other') && solidEl.draggable === true,
+    'a draft piece renders as an ordinary solid piece (no ghost styling)');
+  const gmGhostEl = ghostPieceEl({ piece: draftPiece, own: false, actor: 'ivan' });
+  assert(gmGhostEl.classList.contains('ghost') && gmGhostEl.classList.contains('ghost-other'),
+    'a submitted turn still renders as a tinted ghost for the GM');
+  const ownGhostEl = ghostPieceEl({ piece: draftPiece, own: true, actor: 'ivan' });
+  assert(ownGhostEl.classList.contains('ghost') && !ownGhostEl.classList.contains('ghost-other'),
+    'a submitted turn renders as a ghost (own tint) for its author');
+  const removedEl = ghostPieceEl({ piece: draftPiece, own: true, actor: 'ivan' }, true);
+  assert(removedEl.classList.contains('ghost-removed'),
+    'a submitted turn\'s removal still renders as a removed ghost');
+}
+
+// --- Card tint: the declared-colour face wash --------------------------------
+// A card-shaped piece that declares a colour gets a LIGHT tinted
+// background derived from it (Tyler, 14 Dec 2026): the bonus colour
+// reads at a glance across the board. The tint is the no-image default
+// — a declared image replaces the generated face wholesale.
+{
+  assert(lightTint('#000000') === 'rgb(217, 217, 217)' && lightTint('#ffffff') === 'rgb(255, 255, 255)',
+    'lightTint mixes a colour toward white at the default ratio');
+  assert(lightTint('not-a-colour') === null && lightTint(null) === null && lightTint('#12345') === null,
+    'lightTint refuses anything that is not a #rrggbb colour');
+  assert(cardColor(card) === '#2569c4',
+    'a card\'s declared colour is its bonus colour (the colour its border uses)');
+  assert(cardColor({ points: 3, cost: [], color: '#4a2d6e' }) === '#4a2d6e',
+    'a card with no bonus falls back to a top-level declared colour');
+  assert(cardColor(nobleLike()) === null && cardColor(emerald) === null,
+    'card data with no declared colour — and non-card data — declare no card colour');
+  function nobleLike() {
+    return { points: 3, cost: [{ gem: 'ruby', count: 4, color: '#cf2e35' }] };
+  }
+
+  const tintedEl = pieceEl(card);
+  assert(tintedEl.style.getPropertyValue('--card-tint') === lightTint('#2569c4'),
+    'a colour-declaring card carries the light tint of its bonus colour');
+  // Legibility pin: for every Splendor gem colour, the tint stays pale
+  // on every channel, so the card's dark text remains readable on it.
+  const gemColors = ['#1a9e54', '#2569c4', '#cf2e35', '#7d94a8', '#2b2b30', '#d9a41c'];
+  const channels = (rgb) => rgb.match(/\d+/g).map(Number);
+  assert(gemColors.every((c) => channels(lightTint(c)).every((v) => v >= 200)),
+    'every gem colour\'s tint stays pale (all channels ≥ 200) — dark card text stays legible');
+
+  const nobleEl = pieceEl({ id: 'n9', kind: 'noble', label: 'Noble 9', points: 3,
+    cost: [{ gem: 'ruby', count: 4, color: '#cf2e35' }], location: { component: 'nobles' } });
+  assert(nobleEl.classList.contains('card') && nobleEl.style.getPropertyValue('--card-tint') === '',
+    'a noble (card data, no declared colour of its own) gets no tint');
+
+  const imagedCard = { ...card, id: 'c-img', image: '/assets/cards/face.png' };
+  const imagedEl = pieceEl(imagedCard);
+  const faceImgs = findAll(imagedEl, (n) => n.tagName === 'IMG' && n.className === 'piece-img');
+  assert(faceImgs.length === 1 && faceImgs[0].src === '/assets/cards/face.png' &&
+    imagedEl.style.getPropertyValue('--card-tint') === '' &&
+    findAll(imagedEl, (n) => n.className === 'card-points').length === 0,
+    'a declared image replaces the generated card face — no tint, no drawn face');
+
+  const ghostCardEl = ghostPieceEl({ piece: card, own: true, actor: 'tyler' });
+  assert(ghostCardEl.style.getPropertyValue('--card-tint') === lightTint('#2569c4'),
+    'a ghost card carries the same tint variable (the ghost wash still paints over it in CSS)');
+}
+
+// --- Playing cards: the classic deck's faces -----------------------------------
+// A prototype declaring rank + suitGlyph renders as a playing card:
+// rank and glyph in the corners, the glyph large in the centre, in the
+// declared colour, over the light tint of that colour (the generic
+// declared-colour rule). This is the classic deck's asset shape
+// (setups/deck.mjs) — the renderer draws the declarations, nothing more.
+{
+  const aceSpades = {
+    id: 'pc1', kind: 'playing-card', label: 'A♠', rank: 'A', suit: 'spades',
+    suitGlyph: '♠', color: '#23232a', location: { component: 'p1-hand' },
+  };
+  assert(isPlayingCardData(aceSpades) && !isPlayingCardData(card) && !isPlayingCardData(emerald),
+    'playing-card data is recognised by its declared rank + suitGlyph');
+  const el = pieceEl(aceSpades);
+  assert(el.classList.contains('card') && el.classList.contains('playing-card'),
+    'a playing card renders at card size with the playing-card face');
+  const corners = findAll(el, (n) => n.className && n.className.startsWith('pc-corner'));
+  const ranks = findAll(el, (n) => n.className === 'pc-rank');
+  const centre = findAll(el, (n) => n.className === 'pc-centre');
+  assert(corners.length === 2 && ranks.length === 2 && ranks.every((r) => r.textContent === 'A') &&
+    centre.length === 1 && centre[0].textContent === '♠',
+    'the face draws the rank in both corners and the suit glyph large in the centre');
+  assert(el.style.color === '#23232a' &&
+    el.style.getPropertyValue('--card-tint') === lightTint('#23232a') &&
+    el.style.borderColor === '#23232a',
+    'a black-suit card is drawn in its declared colour over that colour\'s light tint');
+  const kingHearts = { ...aceSpades, id: 'pc2', label: 'K♥', rank: 'K', suit: 'hearts', suitGlyph: '♥', color: '#c0272d' };
+  const redEl = pieceEl(kingHearts);
+  assert(redEl.style.color === '#c0272d' &&
+    redEl.style.getPropertyValue('--card-tint') === lightTint('#c0272d'),
+    'a red-suit card is drawn in red over a pale rose tint');
+  const imaged = { ...aceSpades, id: 'pc3', image: '/assets/cards/ace-spades.png' };
+  const imagedEl = pieceEl(imaged);
+  assert(findAll(imagedEl, (n) => n.tagName === 'IMG').length === 1 &&
+    findAll(imagedEl, (n) => n.className === 'pc-centre').length === 0 &&
+    imagedEl.style.getPropertyValue('--card-tint') === '',
+    'a declared image replaces the drawn playing-card face, as with every card');
+  const ghostEl = ghostPieceEl({ piece: aceSpades, own: true, actor: 'tyler' });
+  assert(ghostEl.classList.contains('playing-card') &&
+    findAll(ghostEl, (n) => n.className === 'pc-centre').length === 1,
+    'a ghost playing card draws the same face (the ghost wash paints over it)');
+}
+
+// --- Hidden pieces: the face-down placeholder ---------------------------------
+// A piece the server redacted for this viewer (it sits in another
+// player's private area) arrives as a stub flagged `hidden`, carrying
+// no prototype data. The renderer draws the generic card back — there
+// is nothing to read, by design — and a zone holding stubs titles
+// itself with the count.
+{
+  const stub = {
+    id: 'h1', kind: 'playing-card', label: 'Face-down card', hidden: true,
+    fromSupply: 'deck', location: { component: 'p2-hand' },
+  };
+  const el = pieceEl(stub);
+  assert(el.classList.contains('card') && el.classList.contains('hidden-card') &&
+    findAll(el, (n) => n.className === 'back-frame').length === 1 &&
+    findAll(el, (n) => n.className === 'pc-centre').length === 0 &&
+    el.style.getPropertyValue('--card-tint') === '',
+    'a hidden piece renders as a face-down card back — no face, no tint, nothing to read');
+  const ghostStub = ghostPieceEl({ piece: stub, own: false, actor: 'janelle' });
+  assert(ghostStub.classList.contains('hidden-card') && ghostStub.classList.contains('ghost'),
+    'a ghost of a hidden piece is still just a face-down back under the ghost wash');
+  assert(zoneTitleText({ label: 'Player 2 — hand' }, [stub, { ...stub, id: 'h2' }]) ===
+    'Player 2 — hand (2 cards)',
+    'a zone holding hidden pieces titles itself with the count');
+  assert(zoneTitleText({ label: 'Player 2 — hand' }, [stub]) === 'Player 2 — hand (1 card)',
+    'the count singularises');
+  assert(zoneTitleText({ label: 'Player 1 — hand' }, [aceStubFree()]) === 'Player 1 — hand',
+    'a zone of fully visible pieces keeps its plain label');
+  function aceStubFree() {
+    return { id: 'v1', kind: 'playing-card', label: 'A♠', rank: 'A', location: { component: 'p1-hand' } };
+  }
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (failures.length) {

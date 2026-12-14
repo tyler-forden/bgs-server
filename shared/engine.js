@@ -28,12 +28,15 @@
 //     turn entry.
 //   - A table may optionally be GM-RUN (chosen at creation, with a named GM
 //     username and a free-text game brief — the rules context a GM agent is
-//     handed). On a GM table, a non-GM player's movements collect into a
-//     PENDING turn entry that only that player and the GM can see; the
-//     public state does not change until the GM approves the entry (its
-//     actions then fold into the public state as a normal ledger entry) or
-//     rejects it (with an explanatory annotation, visible to player + GM
-//     only). Only seated players may move pieces on a GM table, and only
+//     handed). On a GM table, a non-GM player drafts their turn LOCALLY
+//     (in their own client — nothing reaches the server while they draft)
+//     and submits it as ONE batch (submitTurnBatch): the batch is folded
+//     onto the current public state, and only if the whole batch applies
+//     cleanly does it become a PENDING turn entry that only that player
+//     and the GM can see; the public state does not change until the GM
+//     approves the entry (its actions then fold into the public state as
+//     a normal ledger entry) or rejects it (with an explanatory
+//     annotation, visible to player + GM only). Only seated players may move pieces on a GM table, and only
 //     the player named by the generic `current_turn` marker — which the GM
 //     sets to pass play — may submit movements. The GM's own movements and
 //     annotations are rulings and land immediately. Two protections keep
@@ -101,8 +104,11 @@ export const EVENT_TYPES = new Set([
 const COMPONENT_KINDS = new Set(['board', 'grid', 'zone', 'supply', 'counter']);
 
 // Movement types that physically change the table. On a GM-run table these
-// require the actor to hold a claimed seat (see appendAction).
-const SEAT_GATED_TYPES = new Set([
+// require the actor to hold a claimed seat (see appendAction and
+// submitTurnBatch). Exported so the web client — which folds movements
+// locally with this same engine — can mirror the gate in its draft checks
+// from the one source, never a copied list.
+export const SEAT_GATED_TYPES = new Set([
   'piece_spawned',
   'piece_moved',
   'piece_removed',
@@ -570,13 +576,14 @@ function appendAdminAction(runtime, input, key, at) {
   return { ok: true, seq: action.seq, entrySeq: entry.seq, admin: true };
 }
 
-// Appends a movement to the actor's PENDING turn entry on a GM-run table.
-// The movement is validated against the pending turn's own draft state (its
-// prevState plus the actions it already holds — the same fold the GM will
-// verify), and the PUBLIC state is not touched: nothing here is visible to
-// anyone but the actor and the GM until the GM approves the entry. Pending
-// actions carry no public seq yet — they are stamped with global seqs only
-// when approval folds them into the public ledger.
+// RETIRED (14 Dec 2026): appends a movement to the actor's PENDING turn
+// entry on a GM-run table, one movement at a time. Player turns are now
+// drafted client-side and submitted as one batch (submitTurnBatch), and
+// appendAction refuses one-at-a-time player movements, so nothing calls
+// this any more. It is kept because the pending-entry shape it produced
+// is the same shape submitTurnBatch creates and endTurn/approve/reject
+// still operate on — and tables persisted with an open pending entry
+// from the old flow still submit through endTurn exactly as before.
 function appendPendingAction(runtime, input, key, at) {
   const actor = input.actor;
   let pending = runtime.pending.find((p) => p.actor === actor && p.status === 'pending');
@@ -634,11 +641,12 @@ function appendPendingAction(runtime, input, key, at) {
 // the current state live, and collected into the open ledger entry: if no
 // entry is open, or the open entry belongs to a different actor, the open
 // entry is closed and a new entry opens for this actor (its prevState is the
-// state before this movement). Seat claims are admin entries (above), and
-// non-GM movements on a GM table go to a pending entry (above). Returns
-// { ok, seq (global action seq), entrySeq, duplicate } — or, for a pending
-// append, { ok, pending: true, pendingId } — or { ok:false, error }.
-// A repeated idempotencyKey returns the original result without re-applying.
+// state before this movement). Seat claims are admin entries (above).
+// Non-GM movements on a GM table are REFUSED here: a player's turn is
+// drafted locally and submitted as one batch via submitTurnBatch (below).
+// Returns { ok, seq (global action seq), entrySeq, duplicate } — or
+// { ok:false, error }. A repeated idempotencyKey returns the original
+// result without re-applying.
 export function appendAction(runtime, input) {
   const key = input.idempotencyKey || null;
   if (key && runtime.idem[key]) {
@@ -662,34 +670,20 @@ export function appendAction(runtime, input) {
     return appendAdminAction(runtime, input, key, at);
   }
 
-  // GM-run table, non-GM actor: gate, then collect into a pending turn.
+  // GM-run table, non-GM actor: RETIRED PATH. A player's movements used
+  // to dribble in here one at a time and collect into a server-side
+  // pending draft. They no longer do (Tyler, 14 Dec 2026): a turn is
+  // drafted locally in the player's client and submitted as one batch
+  // via submitTurnBatch, so a one-at-a-time movement from a player is
+  // refused outright — no client can assemble a server-side draft. The
+  // GM's own movements and rulings (actor === gmUsername) are unaffected
+  // and land immediately below, exactly as before.
   const cfg = runtime.config;
   if (cfg && cfg.gm && actor !== cfg.gmUsername && actor !== 'setup') {
-    if (SEAT_GATED_TYPES.has(input.type) && !holdsSeat(runtime.state, actor)) {
-      return fail(`"${actor}" holds no seat at this table — claim a seat before moving pieces`);
-    }
-    // While a submitted turn is waiting for the GM, play is WITH the GM:
-    // no other player may start drafting movements, whatever the turn
-    // marker currently says. (The marker alone is not a sufficient gate —
-    // it is data, and a stale or reverted marker must not be able to open
-    // a second front while a ruling is outstanding. The pending turn's own
-    // actor is handled inside appendPendingAction, with its own message.)
-    const awaiting = runtime.pending.find(
-      (p) => p.status === 'pending' && !p.open && p.actor !== actor
+    return fail(
+      'movements from a player at a GM-run table are not accepted one at a time — ' +
+        'draft the turn locally and submit it whole (POST /api/tables/:id/submit-turn)'
     );
-    if (awaiting) {
-      return fail(
-        `${awaiting.actor}'s turn is waiting for GM approval — no movements until the GM approves or rejects it`
-      );
-    }
-    const current = runtime.state.markers.current_turn;
-    if (!current) {
-      return fail('the GM has not passed play to anyone yet — no movements until the GM sets whose turn it is');
-    }
-    if (current !== actor) {
-      return fail(`not your turn — the GM has passed play to ${current}`);
-    }
-    return appendPendingAction(runtime, input, key, at);
   }
 
   // Entry bookkeeping — rolled back if the movement itself is rejected, so a
@@ -782,6 +776,134 @@ export function endTurn(runtime, input = {}) {
   closeEntry(runtime, entry, input.actor || null, input.at || Date.now());
   if (key) runtime.idem[key] = { endTurn: entry.seq };
   return { ok: true, closedEntrySeq: entry.seq, closedPendingId: null };
+}
+
+// submit_turn batch — a player's whole turn, submitted at once (API
+// operation, POST /submit-turn). The player drafted the turn LOCALLY, in
+// their own client; nothing reached the server while they drafted. This
+// is the only way a non-GM player's movements enter a GM-run table now.
+//
+// Input: { actor, actions: [{ type, payload, key?, at? }], idempotencyKey }.
+//
+// The batch is validated by folding it onto the CURRENT public state in
+// a throwaway draft: only if EVERY action applies cleanly does the turn
+// become a pending entry — atomically, with the same shape the retired
+// incremental path produced (prevState = the public state the batch
+// folded over, actions enriched by the fold, open: false, status
+// 'pending'), so approve/reject and every reader of pending entries see
+// no difference. If any action fails, NOTHING is created and the error
+// names the offending action — the player's local draft is untouched
+// (it never left their client) and they can fix it and resubmit.
+//
+// Gates (the same ones the incremental path applied per movement, now
+// applied to the batch as a whole): the actor is not the GM (the GM's
+// movements land immediately — there is nothing for the GM to submit);
+// a batch containing seat-gated movements needs the actor to hold a
+// seat; no OTHER player's submitted turn may be waiting on the GM, and
+// the actor may not already have one waiting; and play must have been
+// passed to the actor (the current_turn marker). Idempotent per
+// idempotencyKey: a repeated submission returns the original pendingId.
+export function submitTurnBatch(runtime, input = {}) {
+  const key = input.idempotencyKey || null;
+  if (key && runtime.idem[key] && runtime.idem[key].submitBatch) {
+    return { ok: true, duplicate: true, pendingId: runtime.idem[key].submitBatch };
+  }
+  const cfg = runtime.config;
+  if (!cfg || !cfg.gm) {
+    return fail('this table is not GM-run — movements land immediately, there is no turn to submit');
+  }
+  if (!input.actor) return fail('a submitted turn needs the player\'s username as "actor"');
+  const actor = input.actor;
+  if (actor === cfg.gmUsername) {
+    return fail('the GM\'s movements land immediately — the GM does not submit turns');
+  }
+  const actions = input.actions;
+  if (!Array.isArray(actions) || actions.length === 0) {
+    return fail('a submitted turn needs at least one action');
+  }
+  for (const a of actions) {
+    if (!a || !EVENT_TYPES.has(a.type)) {
+      return fail(`unknown event type "${a && a.type}"`);
+    }
+    if (a.type === 'seat_claimed') {
+      return fail('seat claims are table admin, not part of a turn — claim the seat directly');
+    }
+  }
+  if (actions.some((a) => SEAT_GATED_TYPES.has(a.type)) && !holdsSeat(runtime.state, actor)) {
+    return fail(`"${actor}" holds no seat at this table — claim a seat before moving pieces`);
+  }
+  // While a submitted turn is waiting for the GM, play is WITH the GM:
+  // no other player may submit, and the waiting player may not stack a
+  // second turn on top of their own. (The marker alone is not a
+  // sufficient gate — it is data, and a stale or reverted marker must
+  // not open a second front while a ruling is outstanding.)
+  const awaiting = runtime.pending.find(
+    (p) => p.status === 'pending' && !p.open && p.actor !== actor
+  );
+  if (awaiting) {
+    return fail(
+      `${awaiting.actor}'s turn is waiting for GM approval — no submissions until the GM approves or rejects it`
+    );
+  }
+  const own = runtime.pending.find(
+    (p) => p.status === 'pending' && !p.open && p.actor === actor
+  );
+  if (own) {
+    return fail(
+      'your previous turn is still waiting for GM approval — you cannot submit another until the GM approves or rejects it'
+    );
+  }
+  const current = runtime.state.markers.current_turn;
+  if (!current) {
+    return fail('the GM has not passed play to anyone yet — no submissions until the GM sets whose turn it is');
+  }
+  if (current !== actor) {
+    return fail(`not your turn — the GM has passed play to ${current}`);
+  }
+
+  const at = input.at || Date.now();
+  const pendingId = `pending-${runtime.nextPendingSeq}`;
+  const draft = structuredClone(runtime.state);
+  const applied = [];
+  for (let i = 0; i < actions.length; i++) {
+    const src = actions[i];
+    const action = {
+      seq: null,
+      entrySeq: null,
+      pendingId,
+      id: src.key || `evt-${pendingId}-${i}`,
+      key: src.key || null,
+      type: src.type,
+      actor,
+      payload: structuredClone(src.payload || {}),
+      at: src.at || at,
+    };
+    const res = applyEvent(draft, action);
+    if (!res.ok) {
+      return fail(
+        `this turn no longer applies — action ${i + 1} (${src.type}): ${res.error}. ` +
+          'Your draft is unchanged; fix it and submit again.'
+      );
+    }
+    action.text = res.text;
+    applied.push(action);
+  }
+  const pending = {
+    id: pendingId,
+    actor,
+    prevState: structuredClone(runtime.state),
+    actions: applied,
+    openedAt: applied[0].at,
+    closedAt: at,
+    closedBy: actor,
+    open: false,
+    status: 'pending',
+  };
+  runtime.pending.push(pending);
+  runtime.nextPendingSeq++;
+  runtime.pendingVersion++;
+  if (key) runtime.idem[key] = { submitBatch: pendingId };
+  return { ok: true, pendingId };
 }
 
 // approve_turn — a GM control (API operation, not a movement): the named
@@ -1018,26 +1140,228 @@ export function visiblePending(runtime, asUser = null) {
 // plus ledger bookkeeping (entry count, which entry is open). `asUser` is
 // the requesting username: on a GM table the summary also carries the table
 // config (GM mode, GM username, the game brief) and the pending entries
-// visible to that reader (see visiblePending). The public state itself is
-// identical for every reader — pending effects are never in it.
+// visible to that reader (see visiblePending). Pending effects are never
+// in the public state. When the table declares private areas, the pieces
+// and pending entries are redacted for this reader (see above) — every
+// other part of the summary is the same for everyone.
+// ---------------------------------------------------------------------------
+// Private player areas — per-viewer redaction of the read models
+// ---------------------------------------------------------------------------
+// A zone component may declare `private: '<seatId>'` (config data, like
+// `holds`): the area belongs to that seat, and what sits in it is hidden
+// information. Every read personalised by reader (?as=) redacts through
+// the helpers below: pieces inside a private area are returned IN FULL
+// only to (a) the player holding that seat and (b) the table's GM.
+// Every other reader — including anonymous — receives a stub carrying
+// only the piece's id, kind, origin supply and location, flagged
+// `hidden`, with NO prototype data (no label, rank, bonus, cost, ...).
+// The count is preserved: you can see how many cards are in a hand,
+// never what they are. The stored state is never touched — redaction
+// builds per-reader copies at read time, here in the engine, so every
+// read path (state, ledger, events feed, pending turns; both servers
+// and the GM connector) redacts identically.
+
+// The private areas declared in a state: zoneId -> owning seatId.
+export function privateAreas(state) {
+  const areas = new Map();
+  for (const comp of Object.values((state && state.components) || {})) {
+    if (comp.kind === 'zone' && typeof comp.private === 'string' && comp.private) {
+      areas.set(comp.id, comp.private);
+    }
+  }
+  return areas;
+}
+
+// May this reader see the contents of the area owned by `seatId`?
+// (Seat holders are read from `state` — the current state by default,
+// or the snapshot a historical read belongs to.)
+function canSeeIn(runtime, asUser, seatId, state) {
+  if (!asUser) return false;
+  const cfg = runtime.config || {};
+  if (cfg.gm && asUser === cfg.gmUsername) return true;
+  const seat = (state.seats || {})[seatId];
+  return !!seat && seat.username === asUser;
+}
+export function canSeePrivateArea(runtime, asUser, seatId) {
+  return canSeeIn(runtime, asUser, seatId, runtime.state);
+}
+
+function pieceHiddenFrom(runtime, asUser, piece, areas, state) {
+  if (!piece || !piece.location) return false;
+  const seatId = areas.get(piece.location.component);
+  if (seatId == null) return false;
+  return !canSeeIn(runtime, asUser, seatId, state);
+}
+
+// The face-down placeholder a hidden piece is replaced by. It carries
+// NO prototype data — nothing about what the piece is.
+export function hiddenStub(piece) {
+  return {
+    id: piece.id,
+    kind: piece.kind || null,
+    label: 'Face-down card',
+    hidden: true,
+    fromSupply: piece.fromSupply || null,
+    location: piece.location,
+  };
+}
+
+// A pieces map with every piece hidden from this reader stubbed. Which
+// zones are private is read from the CURRENT state (designations are
+// setup data and never change; a history snapshot taken before the
+// components existed — the setup entry's prevState — still redacts by
+// them), while piece locations and seat holders are read from `state`,
+// the snapshot the pieces belong to. Returns the input unchanged when
+// nothing needs hiding.
+export function redactPieces(runtime, pieces, asUser, state = runtime.state) {
+  const areas = privateAreas(runtime.state);
+  if (!areas.size) return pieces;
+  let out = null;
+  for (const [id, piece] of Object.entries(pieces || {})) {
+    if (pieceHiddenFrom(runtime, asUser, piece, areas, state)) {
+      if (!out) out = { ...pieces };
+      out[id] = hiddenStub(piece);
+    }
+  }
+  return out || pieces;
+}
+
+const HIDDEN_ACTION_TEXT = {
+  piece_spawned: (a) => `${a.actor} spawned a face-down card`,
+  piece_moved: (a) => `${a.actor} moved a face-down card`,
+  piece_removed: (a) => `${a.actor} removed a face-down card`,
+};
+
+function readerIsGM(runtime, asUser) {
+  const cfg = runtime.config || {};
+  return !!asUser && !!cfg.gm && asUser === cfg.gmUsername;
+}
+
+// A stack supply's `pieces` are undealt prototypes — secret in any game
+// where the stack feeds private areas (the setup entry's deck payload
+// plus the known deal order would otherwise reveal every hand). In
+// HISTORICAL payloads (ledger/pending actions and snapshots) the stack
+// is stubbed for everyone but the GM: count and kinds survive, faces
+// do not. The LIVE state's stack is not redacted — the client's local
+// fold deals from it, and on a dealt-out table (Ninety-nine) it is
+// empty anyway.
+function redactStackProtos(protos) {
+  return protos.map((p) => ({ kind: (p && p.kind) || null, label: 'Face-down card' }));
+}
+function redactComponentStacks(components, runtime, asUser) {
+  if (readerIsGM(runtime, asUser)) return components;
+  let out = null;
+  for (const [id, comp] of Object.entries(components || {})) {
+    if (comp && comp.kind === 'supply' && Array.isArray(comp.pieces) && comp.pieces.length) {
+      if (!out) out = { ...components };
+      out[id] = { ...comp, pieces: redactStackProtos(comp.pieces) };
+    }
+  }
+  return out || components;
+}
+
+// One ledger/feed action, scrubbed if it identifies a piece this reader
+// may not see: a piece sitting in a private area (located via `state`),
+// a movement INTO a private area, or a direct-prototype spawn into one.
+// The scrubbed action keeps its structure (seq, type, actor, locations)
+// but its text is generic and any inline prototype is stubbed. Actions
+// that touch only public information pass through untouched. (A card
+// moved OUT of a private area into the open is scrubbed too — the card
+// itself is visible where it landed, but the log does not name which
+// hidden card it was. Conservative by design.)
+export function redactAction(runtime, action, asUser, state = runtime.state) {
+  if (!action) return action;
+  // A stack supply's setup payload carries its whole stack (see
+  // redactComponentStacks) — stub it for non-GM readers regardless of
+  // whether the table has private areas.
+  if (action.type === 'component_added' && !readerIsGM(runtime, asUser)) {
+    const comp = (action.payload || {}).component;
+    if (comp && comp.kind === 'supply' && Array.isArray(comp.pieces) && comp.pieces.length) {
+      return {
+        ...action,
+        payload: { ...action.payload, component: { ...comp, pieces: redactStackProtos(comp.pieces) } },
+      };
+    }
+  }
+  const areas = privateAreas(runtime.state);
+  if (!areas.size) return action;
+  const payload = action.payload || {};
+  const destSeat = payload.to ? areas.get(payload.to.component) : null;
+  const destHidden = destSeat != null && !canSeeIn(runtime, asUser, destSeat, state);
+  const piece = payload.pieceId ? (state.pieces || {})[payload.pieceId] : null;
+  const pieceHidden = piece ? pieceHiddenFrom(runtime, asUser, piece, areas, state) : false;
+  const protoHidden = !!payload.piece && destHidden;
+  if (!destHidden && !pieceHidden && !protoHidden) return action;
+  const out = { ...action, payload: { ...payload } };
+  if (out.payload.piece) {
+    out.payload.piece = { label: 'Face-down card', kind: out.payload.piece.kind || null };
+  }
+  const makeText = HIDDEN_ACTION_TEXT[action.type];
+  if (makeText) out.text = makeText(action);
+  return out;
+}
+
+// One ledger or pending entry, redacted for a reader: its prevState
+// snapshot's pieces stubbed, its actions scrubbed. Returns the input
+// unchanged when nothing needs hiding; never mutates the stored entry.
+export function redactEntry(runtime, entry, asUser) {
+  if (!entry || !entry.prevState) return entry;
+  const pieces = redactPieces(runtime, entry.prevState.pieces, asUser, entry.prevState);
+  const components = redactComponentStacks(entry.prevState.components, runtime, asUser);
+  const actions = (entry.actions || []).map((a) => redactAction(runtime, a, asUser, entry.prevState));
+  if (pieces === entry.prevState.pieces && components === entry.prevState.components &&
+    actions.every((a, i) => a === entry.actions[i])) {
+    return entry;
+  }
+  return { ...entry, prevState: { ...entry.prevState, pieces, components }, actions };
+}
+
+export function redactEntries(runtime, entries, asUser) {
+  return (entries || []).map((e) => redactEntry(runtime, e, asUser));
+}
+
+// Pending entries redact exactly like ledger entries (same shape); the
+// caller filters visibility first (visiblePending) — this hides the
+// CONTENTS of other players' areas inside a visible entry's snapshot
+// and actions.
+export function redactPending(runtime, pending, asUser) {
+  return (pending || []).map((p) => redactEntry(runtime, p, asUser));
+}
+
 export function summarize(runtime, asUser = null) {
   const state = runtime.state;
   const open = runtime.openEntry;
   const cfg = runtime.config || { gm: false, gmUsername: null, brief: null };
+  // The table's most recent activity (latest ledger or pending action
+  // time) — the directory sorts tables by it, so "in progress" reads as
+  // most-recent-first. There is no reliable "finished" flag in the data,
+  // and this deliberately does not invent one.
+  let lastActivityAt = null;
+  const lastEntry = runtime.entries[runtime.entries.length - 1];
+  if (lastEntry) {
+    const a = lastEntry.actions[lastEntry.actions.length - 1];
+    lastActivityAt = a ? a.at : lastEntry.openedAt;
+  }
+  for (const p of runtime.pending || []) {
+    for (const a of p.actions) {
+      if (lastActivityAt == null || a.at > lastActivityAt) lastActivityAt = a.at;
+    }
+  }
   return {
     tableId: state.tableId,
     setupId: state.setupId,
     setupName: state.setupName,
     seats: Object.values(state.seats),
     components: Object.values(state.components),
-    pieces: state.pieces,
+    pieces: redactPieces(runtime, state.pieces, asUser),
     markers: state.markers,
     eventCount: state.eventCount,
     pieceSeq: state.pieceSeq,
     gmMode: !!cfg.gm,
     gmUsername: cfg.gm ? cfg.gmUsername : null,
     brief: cfg.gm ? cfg.brief : null,
-    pending: visiblePending(runtime, asUser),
+    lastActivityAt,
+    pending: redactPending(runtime, visiblePending(runtime, asUser), asUser),
     ledger: {
       entryCount: runtime.entries.length,
       actionCount: runtime.nextActionSeq,
@@ -1052,4 +1376,22 @@ export function summarize(runtime, asUser = null) {
 // entrySeq). Backs the "actions since N" polling feed.
 export function allActions(runtime) {
   return runtime.entries.flatMap((e) => e.actions);
+}
+
+// The incremental ledger read behind GET /ledger?since=<actionSeq>: only
+// the entries that changed since the reader's action watermark — those
+// holding an action with seq > since — plus ALWAYS the final entry. The
+// final entry is the only one that can change without gaining an action:
+// end_turn closes it in place, and while it is open it is the entry still
+// growing. Every earlier entry is immutable once closed (undo rewrites
+// history wholesale, which readers detect as an action-seq regression and
+// answer with a full fetch). A null since means "no watermark": the full
+// ledger, exactly as the plain read has always returned.
+export function ledgerEntriesSince(runtime, since) {
+  const all = runtime.entries;
+  if (since == null || !all.length) return all;
+  const out = all.filter((e) => e.actions.some((a) => a.seq > since));
+  const last = all[all.length - 1];
+  if (out[out.length - 1] !== last) out.push(last);
+  return out;
 }

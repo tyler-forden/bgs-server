@@ -16,6 +16,10 @@
 //   - GM-table durability (regression for the 14 Dec 2026 incident): a
 //     player undo cannot revert a GM ruling, and while a submitted turn
 //     awaits approval no other player may move or submit.
+//   - GM-table turn submission: a player's turn is drafted locally and
+//     submitted as ONE batch (POST /submit-turn) — the batch becomes a
+//     pending entry only if it folds cleanly onto the current public
+//     state; one-at-a-time player movements are refused outright.
 //
 //   node test/e2e.js
 //
@@ -88,6 +92,13 @@ async function req(method, pathName, body, headers = {}) {
   const data = await res.json().catch(() => ({}));
   return { status: res.status, data };
 }
+
+// Raw-text variant for the served web pages (the create/name pages and
+// the table page's header shape are part of the contract too).
+async function reqText(pathName) {
+  const res = await fetch(BASE + pathName);
+  return { status: res.status, text: await res.text() };
+}
 const bearer = (token) => ({ authorization: `Bearer ${token}` });
 
 const send = (tableId, type, actor, payload = {}, key) =>
@@ -96,6 +107,15 @@ const send = (tableId, type, actor, payload = {}, key) =>
     actor,
     payload,
     idempotencyKey: key || `test-${Math.random().toString(36).slice(2)}`,
+  });
+
+// A player's whole turn, submitted as one batch — the only way a
+// non-GM player's movements enter a GM-run table.
+const submitTurn = (tableId, actor, actions, key) =>
+  req('POST', `/api/tables/${tableId}/submit-turn`, {
+    actor,
+    actions,
+    idempotencyKey: key || `submit-${Math.random().toString(36).slice(2)}`,
   });
 
 const getState = async (t, as) =>
@@ -290,6 +310,52 @@ try {
   const remaining = (await getLedger(t)).flatMap((e) => e.actions);
   assert(state.eventCount === remaining.length, 'after undos, state still matches the surviving ledger');
 
+  // --- incremental ledger reads (?since=<actionSeq>) ------------------------------
+  // The polling client no longer re-downloads the whole ledger on every
+  // change: it asks only for the entries that changed since its action
+  // watermark, plus ALWAYS the final entry (the only one that can change
+  // without gaining an action — end_turn closes it in place).
+  const getLedgerPage = async (since) =>
+    (await req('GET', `/api/tables/${t}/ledger?since=${since}`)).data;
+
+  let page = await getLedgerPage(7); // watermark at the latest action (seq 7)
+  assert(page.entries.length === 1 && page.entries[0].seq === 4,
+    'ledger?since=<latest> returns only the final entry');
+  assert(Array.isArray(page.pending) && page.pending.length === 0,
+    'the incremental ledger read still carries the pending list');
+
+  page = await getLedgerPage(4);
+  assert(page.entries.map((e) => e.seq).join(',') === '3,4',
+    'ledger?since=4 returns exactly the entries holding newer actions (3 and 4)');
+
+  page = await getLedgerPage(-1);
+  assert(page.entries.length === 5, 'ledger?since=-1 returns the full ledger');
+  assert((await getLedger(t)).length === 5,
+    'ledger without ?since still returns the full ledger (unchanged contract)');
+
+  // A growing open entry is re-sent whole, so a client merging by entry
+  // seq sees the growth: alice opens entry 5 with one spawn, then extends
+  // it with a second.
+  r = await send(t, 'piece_spawned', 'alice', { fromSupply: 'x-supply', to: { component: 'board', cell: 1 } });
+  assert(r.status === 200 && r.data.seq === 8 && r.data.entrySeq === 5, 'alice opens entry 5 (action 8)');
+  page = await getLedgerPage(7);
+  assert(page.entries.length === 1 && page.entries[0].seq === 5 && page.entries[0].open === true
+    && page.entries[0].actions.length === 1,
+    'since the old watermark, only the new open entry comes back');
+  r = await send(t, 'piece_spawned', 'alice', { fromSupply: 'x-supply', to: { component: 'board', cell: 2 } });
+  assert(r.status === 200 && r.data.seq === 9 && r.data.entrySeq === 5, 'alice extends entry 5 (action 9)');
+  page = await getLedgerPage(8);
+  assert(page.entries.length === 1 && page.entries[0].seq === 5 && page.entries[0].actions.length === 2,
+    'the grown open entry is re-sent whole on the next incremental read');
+
+  // A pure end_turn adds no action, yet the incremental read still
+  // delivers the just-closed final entry.
+  r = await req('POST', `/api/tables/${t}/end-turn`, { actor: 'alice', idempotencyKey: 'alice-end-incr' });
+  assert(r.status === 200 && r.data.closedEntrySeq === 5, 'end_turn closes entry 5');
+  page = await getLedgerPage(9); // watermark at the latest action — nothing newer exists
+  assert(page.entries.length === 1 && page.entries[0].seq === 5 && page.entries[0].open === false,
+    'after a pure end_turn, the incremental read still returns the final entry, now closed');
+
   // --- second table: counters and a free zone, all one player's turn ---------------------------
   const setup2 = {
     id: 'counter-test',
@@ -368,29 +434,40 @@ try {
   assert(gentries.length === 2 && gentries[1].admin === true && gentries[1].open === false,
     'the claim is an admin entry on the GM table too — not a turn');
   r = await send(tg, 'piece_spawned', 'henry', { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } });
+  assert(r.status === 400 && /not accepted one at a time/.test(r.data.error || ''),
+    'a player movement sent one at a time is refused — turns are drafted locally and submitted whole');
+  r = await submitTurn(tg, 'henry', [{ type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } } }]);
   assert(r.status === 400 && /GM has not passed play/.test(r.data.error || ''),
-    'with no turn marker set, even a seated player cannot move — the GM must pass play first');
+    'with no turn marker set, even a seated player cannot submit a turn — the GM must pass play first');
 
   // GM passes play to ivan, who holds no seat yet: the seat gate fires.
   r = await send(tg, 'marker_set', 'gina', { key: 'current_turn', value: 'ivan' });
   assert(r.status === 200 && !r.data.pending, 'the GM sets the turn marker — it lands immediately, as a ruling');
   gstate = await getState(tg);
   assert(gstate.markers.current_turn === 'ivan', 'the GM\'s marker is public at once');
-  r = await send(tg, 'piece_spawned', 'ivan', { fromSupply: 'o-supply', to: { component: 'board', cell: 4 } });
+  r = await submitTurn(tg, 'ivan', [{ type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 4 } } }]);
   assert(r.status === 400 && /holds no seat/.test(r.data.error || ''),
-    'unseated movement is rejected on a GM table');
+    'an unseated player cannot submit a turn with movements on a GM table');
 
   // ivan claims seat O; henry (seated, but play is with ivan) is marker-gated.
   r = await send(tg, 'seat_claimed', 'ivan', { seat: 'O', username: 'ivan' });
   assert(r.status === 200, 'ivan claims seat O');
-  r = await send(tg, 'piece_spawned', 'henry', { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } });
+  r = await submitTurn(tg, 'henry', [{ type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } } }]);
   assert(r.status === 400 && /not your turn/.test(r.data.error || ''),
-    'a seated player the GM has not passed play to cannot move');
+    'a seated player the GM has not passed play to cannot submit a turn');
 
-  // ivan's movements collect into a PENDING turn, invisible to the public.
-  r = await send(tg, 'piece_spawned', 'ivan', { fromSupply: 'o-supply', to: { component: 'board', cell: 4 } });
-  assert(r.status === 200 && r.data.pending === true && !!r.data.pendingId,
-    'ivan\'s spawn is accepted as a pending turn');
+  // ivan drafts his turn locally (nothing reaches the server while he
+  // drafts) and submits it as ONE batch: it becomes a PENDING turn,
+  // invisible to the public. The batch's second action moves the piece
+  // the first one spawns — addressed by the id the fold over the
+  // current public state resolves, exactly as ivan's local fold did.
+  const ivanState = await getState(tg);
+  const ivanPiece = `p${ivanState.pieceSeq + 1}`;
+  r = await submitTurn(tg, 'ivan', [
+    { type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 4 } } },
+    { type: 'piece_moved', payload: { pieceId: ivanPiece, to: { component: 'board', cell: 0 } } },
+  ], 'ivan-batch-1');
+  assert(r.status === 200 && !!r.data.pendingId, 'ivan\'s submitted batch becomes a pending turn');
   const pendingId = r.data.pendingId;
   gstate = await getState(tg);
   assert(Object.keys(gstate.pieces).length === 0 &&
@@ -405,27 +482,26 @@ try {
     'the public events feed carries no pending actions');
 
   const ivanView = await getState(tg, 'ivan');
-  assert(ivanView.pending.length === 1 && ivanView.pending[0].actions.length === 1,
-    'the actor sees their own pending entry');
-  const ivanPiece = ivanView.pending[0].actions[0].payload.pieceId;
-  assert(typeof ivanPiece === 'string' && ivanPiece.length > 0,
-    'the pending spawn already resolved the piece id it will create');
+  assert(ivanView.pending.length === 1 && ivanView.pending[0].actions.length === 2,
+    'the actor sees their own pending entry with both batched actions');
+  assert(ivanView.pending[0].actions[0].payload.pieceId === ivanPiece,
+    'the submitted spawn resolved the piece id it creates');
+  assert(ivanView.pending[0].open === false && ivanView.pending[0].status === 'pending',
+    'a submitted batch is a closed pending entry awaiting approval (the shape the GM connector works with)');
   const ginaView = await getState(tg, 'gina');
   assert(ginaView.pending.length === 1 && ginaView.pending[0].id === pendingId,
     'the GM sees the pending entry');
   const henryView = await getState(tg, 'henry');
   assert(henryView.pending.length === 0, 'another player cannot see ivan\'s pending entry');
 
-  // ivan adds a move to the same pending entry, then submits it (end-turn).
-  r = await send(tg, 'piece_moved', 'ivan', { pieceId: ivanPiece, to: { component: 'board', cell: 0 } });
-  assert(r.status === 200 && r.data.pendingId === pendingId,
-    'ivan\'s second movement joins the same pending entry');
-  r = await req('POST', `/api/tables/${tg}/end-turn`, { actor: 'ivan', idempotencyKey: 'ivan-submit-1' });
-  assert(r.status === 200 && r.data.closedPendingId === pendingId,
-    'end-turn submits ivan\'s pending turn for approval');
+  // While it awaits approval, ivan cannot stack a second submission on
+  // top of it — and nothing can dribble in one movement at a time.
+  r = await submitTurn(tg, 'ivan', [{ type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 1 } } }]);
+  assert(r.status === 400 && /still waiting for GM approval/.test(r.data.error || ''),
+    'ivan cannot submit a second turn while his first awaits approval');
   r = await send(tg, 'piece_spawned', 'ivan', { fromSupply: 'o-supply', to: { component: 'board', cell: 1 } });
-  assert(r.status === 400 && /waiting for GM approval/.test(r.data.error || ''),
-    'ivan cannot add movements while his turn awaits approval');
+  assert(r.status === 400 && /not accepted one at a time/.test(r.data.error || ''),
+    'ivan cannot add a movement one at a time while his turn awaits approval');
 
   // Only the GM can reject, and a reason is required.
   r = await req('POST', `/api/tables/${tg}/reject-turn`, { actor: 'henry', pendingId, text: 'not allowed' });
@@ -449,8 +525,8 @@ try {
     'the reason is recorded as a GM annotation inside the rejected entry');
 
   // ivan plays again; the GM approves and the turn lands publicly.
-  r = await send(tg, 'piece_spawned', 'ivan', { fromSupply: 'o-supply', to: { component: 'board', cell: 4 } });
-  assert(r.status === 200 && r.data.pending === true && r.data.pendingId !== pendingId,
+  r = await submitTurn(tg, 'ivan', [{ type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 4 } } }], 'ivan-batch-2');
+  assert(r.status === 200 && !!r.data.pendingId && r.data.pendingId !== pendingId,
     'ivan submits a fresh pending turn after the rejection');
   const pending2 = r.data.pendingId;
   r = await req('POST', `/api/tables/${tg}/approve-turn`, { actor: 'ivan', pendingId: pending2 });
@@ -483,6 +559,54 @@ try {
   assert(r.status === 200, 'the GM passes play on');
   gstate = await getState(tg);
   assert(gstate.markers.current_turn === 'henry', 'the turn marker now names henry');
+
+  // A batch with an illegal action is rejected WHOLE: no pending entry,
+  // no public change — its legal first action does not land either.
+  // (The submitting player's local draft is untouched by design: it
+  // never left their client, so there is nothing server-side to lose.)
+  const henryPiecesBefore = Object.keys(gstate.pieces).length;
+  r = await submitTurn(tg, 'henry', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } } },
+    { type: 'piece_moved', payload: { pieceId: 'no-such-piece', to: { component: 'board', cell: 1 } } },
+  ]);
+  assert(r.status === 400 && /no longer applies/.test(r.data.error || ''),
+    'a batch whose second action is illegal is rejected with the reason');
+  gstate = await getState(tg, 'gina');
+  assert(!gstate.pending.some((p) => p.actor === 'henry'),
+    'the rejected batch created no pending entry');
+  assert(Object.keys(gstate.pieces).length === henryPiecesBefore &&
+    gstate.components.find((c) => c.id === 'x-supply').remaining === 5,
+    'the rejected batch changed nothing publicly (its legal first action did not land)');
+
+  // Submission is idempotent: the same key returns the same pendingId
+  // and creates nothing new.
+  r = await submitTurn(tg, 'henry', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } } },
+  ], 'henry-batch-1');
+  assert(r.status === 200 && !!r.data.pendingId, 'henry submits a clean batch');
+  const henryPending = r.data.pendingId;
+  r = await submitTurn(tg, 'henry', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } } },
+  ], 'henry-batch-1');
+  assert(r.status === 200 && r.data.duplicate === true && r.data.pendingId === henryPending,
+    'repeating the submission with the same key is a duplicate, not a second turn');
+  gstate = await getState(tg, 'gina');
+  assert(gstate.pending.filter((p) => p.actor === 'henry' && p.status === 'pending').length === 1,
+    'the duplicate submission created no second pending entry');
+  r = await req('POST', `/api/tables/${tg}/reject-turn`, {
+    actor: 'gina', pendingId: henryPending, text: 'GM: tidy-up rejection of the idempotency probe.',
+  });
+  assert(r.status === 200, 'the GM rejects henry\'s probe turn to leave the table clean');
+
+  // Malformed submissions are refused outright.
+  r = await submitTurn(tg, 'henry', []);
+  assert(r.status === 400, 'an empty batch is refused');
+  r = await submitTurn(tg, 'gina', [{ type: 'annotation', payload: { text: 'gm note' } }]);
+  assert(r.status === 400 && /does not submit turns/.test(r.data.error || ''),
+    'the GM cannot submit a batch — GM movements land immediately');
+  r = await submitTurn(t, 'alice', [{ type: 'annotation', payload: { text: 'hi' } }]);
+  assert(r.status === 400 && /not GM-run/.test(r.data.error || ''),
+    'submitting a turn to an open table is refused');
 
   // Open tables keep the free behaviour exactly: no seat needed, moves land.
   const createdOpen = await req('POST', '/api/tables', { setupId: 'tic-tac-toe' });
@@ -534,12 +658,16 @@ try {
   r = await req('GET', `/api/tables/${tg2}?as=mira`, null, bearer(miraToken));
   assert(r.status === 200, 'a token read as its own username works');
 
-  // noah submits a pending turn; mira approves it authenticated, actor omitted.
-  r = await send(tg2, 'piece_spawned', 'noah', { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } });
-  assert(r.status === 200 && r.data.pending === true, 'noah\'s move is pending on the token-test table');
+  // noah submits his drafted turn as one batch; mira approves it
+  // authenticated, actor omitted.
+  r = await submitTurn(tg2, 'noah', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } } },
+  ], 'noah-batch-1');
+  assert(r.status === 200 && !!r.data.pendingId, 'noah\'s submitted batch is a pending turn on the token-test table');
   const pendingM = r.data.pendingId;
-  r = await req('POST', `/api/tables/${tg2}/end-turn`, { actor: 'noah', idempotencyKey: 'noah-submit-1' });
-  assert(r.status === 200 && r.data.closedPendingId === pendingM, 'noah submits his pending turn');
+  r = await req('POST', `/api/tables/${tg2}/end-turn`, { actor: 'noah', idempotencyKey: 'noah-end-1' });
+  assert(r.status === 200 && !r.data.closedPendingId,
+    'end-turn has nothing to submit for noah — the batch already submitted the turn');
   r = await req('POST', `/api/tables/${tg2}/approve-turn`, { pendingId: pendingM, idempotencyKey: 'mira-approve-1' }, bearer(miraToken));
   assert(r.status === 200 && typeof r.data.approvedEntrySeq === 'number',
     'the GM approves the turn authenticated by token alone');
@@ -554,6 +682,32 @@ try {
   assert(r.status === 200 && Array.isArray(r.data.tables) &&
     r.data.tables.some((x) => x.tableId === tg2 && x.gmUsername === 'mira'),
     'GET /api/tables lists the GM table with its GM username');
+  const listedTg2 = r.data.tables.find((x) => x.tableId === tg2);
+  assert(listedTg2 && 'currentTurn' in listedTg2 && typeof listedTg2.lastActivityAt === 'number',
+    'the directory row carries currentTurn and lastActivityAt (the menu\'s in-progress list)');
+
+  // Phase 2 pages: creation moved to its own page (create.js is the one
+  // home of the create call + setup picker), the name gate is its own
+  // page, and the table page's header no longer carries the create form.
+  const createPage = await reqText('/create.html');
+  assert(createPage.status === 200 && createPage.text.includes('setup-picker') &&
+    createPage.text.includes('create.js'),
+    'GET /create.html serves the creation form page');
+  const createJs = await reqText('/create.js');
+  assert(createJs.status === 200 && createJs.text.includes('/api/setups') &&
+    createJs.text.includes("api('POST', '/api/tables'"),
+    'create.js carries the setup picker and the create call');
+  const namePage = await reqText('/name.html');
+  assert(namePage.status === 200 && namePage.text.includes('name-input') &&
+    namePage.text.includes('name.js'),
+    'GET /name.html serves the name-choosing gate page');
+  const nameJs = await reqText('/name.js');
+  assert(nameJs.status === 200 && nameJs.text.includes('bgs-username'),
+    'name.js commits the name through the shared localStorage path');
+  const homePage = await reqText('/');
+  assert(homePage.status === 200 && homePage.text.includes('menu-btn') &&
+    !homePage.text.includes('setup-picker') && !homePage.text.includes('create-table'),
+    'the table page header has the hamburger menu and no create form');
 
   // Re-issuing revokes the old token; the new one works.
   const reissued = await req('POST', '/api/tokens', { username: 'mira' });
@@ -598,6 +752,8 @@ try {
   const galleryHtml = await galleryRes.text();
   assert(galleryHtml.includes('style.css') && galleryHtml.includes('gallery.js'),
     'the gallery page pulls the shared stylesheet and its own script');
+  assert(galleryHtml.includes('id="gallery-tabs"'),
+    'the gallery page carries the per-game tab bar (Components / Tic-tac-toe / Splendor)');
   const galleryJs = await (await fetch(BASE + '/gallery.js')).text();
   assert(galleryJs.includes("from './render.js'") && galleryJs.includes("from './ghost.js'"),
     'the gallery script renders through the shared render helpers and ghost fold');
@@ -608,6 +764,24 @@ try {
     'the shared render module carries the real component builders');
   assert(servedApp.includes("from './render.js'"),
     'the live table renders through the same shared builders as the gallery');
+
+  // --- end-turn signal (open tables): served wiring ---------------------------
+  // The signal is front-end behaviour over the generic annotation action:
+  // the table page must carry the toast container, app.js must send the
+  // flagged annotation and hook the toast to the poll, and the pure
+  // toast decision must be served with polling.js.
+  assert(homePage.text.includes('id="toasts"'),
+    'the table page carries the toast container');
+  assert(servedApp.includes("signal: 'end_turn'") && servedApp.includes('ended their turn'),
+    'the served front end sends the flagged end-turn annotation on open tables');
+  assert(servedApp.includes('endTurnToasts') && servedApp.includes('notifyEndTurnSignals'),
+    'the served front end hooks the toast decision into the poll');
+  const pollingJs = await (await fetch(BASE + '/polling.js')).text();
+  assert(pollingJs.includes('endTurnToasts'),
+    'the served polling module carries the pure toast decision');
+  const styleCss = await (await fetch(BASE + '/style.css')).text();
+  assert(styleCss.includes('.toast'),
+    'the served stylesheet carries the toast styles');
 
   // --- regression: GM rulings are durable; play waits on the GM --------------
   // The 14 Dec 2026 incident on the live table (Tyler vs Janelle, GM Muse):
@@ -630,11 +804,11 @@ try {
   assert(r.status === 200, 'incident replay: the GM passes play to Tyler');
   r = await req('POST', `/api/tables/${tg3}/end-turn`, { actor: 'Muse', idempotencyKey: 'reg-gm-end-1' });
   assert(r.status === 200, 'incident replay: the GM closes their entry');
-  r = await send(tg3, 'piece_spawned', 'Tyler', { fromSupply: 'x-supply', to: { component: 'board', cell: 4 } });
+  r = await submitTurn(tg3, 'Tyler', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 4 } } },
+  ], 'reg-tyler-batch');
   const regTylerPending = r.data.pendingId;
-  assert(r.status === 200 && r.data.pending === true, 'incident replay: Tyler\'s cross is a pending turn');
-  r = await req('POST', `/api/tables/${tg3}/end-turn`, { actor: 'Tyler', idempotencyKey: 'reg-tyler-submit' });
-  assert(r.status === 200 && r.data.closedPendingId === regTylerPending, 'incident replay: Tyler submits his turn');
+  assert(r.status === 200 && !!regTylerPending, 'incident replay: Tyler\'s submitted batch is a pending turn');
   r = await req('POST', `/api/tables/${tg3}/approve-turn`, { actor: 'Muse', pendingId: regTylerPending });
   assert(r.status === 200, 'incident replay: the GM approves Tyler\'s turn');
   r = await send(tg3, 'annotation', 'Muse', { text: 'Approved: Tyler takes the centre. Janelle to play.' });
@@ -648,16 +822,16 @@ try {
   const entriesAfterRuling = g3state.ledger.entryCount;
   assert(g3state.markers.current_turn === 'Janelle', 'incident replay: play is with Janelle after the ruling');
 
-  // Janelle drafts against the post-ruling state and submits her turn.
-  r = await send(tg3, 'piece_spawned', 'Janelle', { fromSupply: 'o-supply', to: { component: 'board', cell: 0 } });
+  // Janelle submits a batch folded over the post-ruling state.
+  r = await submitTurn(tg3, 'Janelle', [
+    { type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 0 } } },
+  ], 'reg-janelle-batch');
   const regJanellePending = r.data.pendingId;
-  assert(r.status === 200 && r.data.pending === true, 'incident replay: Janelle\'s nought is a pending turn');
+  assert(r.status === 200 && !!regJanellePending, 'incident replay: Janelle\'s submitted batch is a pending turn');
   const regJanelleView = await getState(tg3, 'Janelle');
   const regJp = regJanelleView.pending.find((p) => p.id === regJanellePending);
   assert(regJp && regJp.prevState.eventCount === countAfterRuling && regJp.prevState.markers.current_turn === 'Janelle',
-    'incident replay: Janelle drafted against the post-approval state (the incident\'s starting point)');
-  r = await req('POST', `/api/tables/${tg3}/end-turn`, { actor: 'Janelle', idempotencyKey: 'reg-janelle-submit' });
-  assert(r.status === 200 && r.data.closedPendingId === regJanellePending, 'incident replay: Janelle submits her turn');
+    'incident replay: Janelle\'s batch folded over the post-approval state (the incident\'s starting point)');
 
   // Defect A: no player undo can touch the GM's ruling entry.
   r = await req('POST', `/api/tables/${tg3}/undo`, { actor: 'Janelle' });
@@ -676,10 +850,15 @@ try {
   assert(g3entries.some((e) => e.actor === 'Muse' && e.actions.some((a) => a.type === 'marker_set')),
     'the GM\'s pass-play entry survives in the ledger');
 
-  // Defect B: while Janelle's turn awaits approval, Tyler cannot move.
-  r = await send(tg3, 'piece_spawned', 'Tyler', { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } });
+  // Defect B: while Janelle's turn awaits approval, Tyler cannot submit.
+  r = await submitTurn(tg3, 'Tyler', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } } },
+  ]);
   assert(r.status === 400 && /waiting for GM approval/.test(r.data.error || ''),
-    'Tyler cannot draft a movement while Janelle\'s turn awaits approval (defect B)');
+    'Tyler cannot submit a turn while Janelle\'s turn awaits approval (defect B)');
+  r = await send(tg3, 'piece_spawned', 'Tyler', { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } });
+  assert(r.status === 400 && /not accepted one at a time/.test(r.data.error || ''),
+    'Tyler cannot dribble a movement in one at a time either (defect B)');
 
   // The GM's own undo still works — durability is about WHO may revert.
   r = await req('POST', `/api/tables/${tg3}/approve-turn`, { actor: 'Muse', pendingId: regJanellePending });
@@ -705,30 +884,39 @@ try {
   await send(tg4, 'seat_claimed', 'Janelle', { seat: 'O', username: 'Janelle' });
   await send(tg4, 'marker_set', 'Muse', { key: 'current_turn', value: 'Tyler' });
   await req('POST', `/api/tables/${tg4}/end-turn`, { actor: 'Muse', idempotencyKey: 'reg4-gm-end-1' });
-  r = await send(tg4, 'piece_spawned', 'Tyler', { fromSupply: 'x-supply', to: { component: 'board', cell: 1 } });
-  const reg4Draft = r.data.pendingId;
-  assert(r.status === 200 && r.data.pending === true, 'mid-draft table: Tyler opens a draft turn');
+  // Tyler's draft is CLIENT-LOCAL now: at this point in the old flow he
+  // opened a server-side draft; now there is by design no API call to
+  // make and nothing for anyone else to see — his batch exists only in
+  // his client until he submits it.
+  const reg4TylerBatch = [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 1 } } },
+  ];
+  const reg4GmView = await getState(tg4, 'Muse');
+  assert(!reg4GmView.pending.some((p) => p.actor === 'Tyler'),
+    'mid-draft table: the GM sees nothing of Tyler\'s unsubmitted draft');
   await send(tg4, 'marker_set', 'Muse', { key: 'current_turn', value: 'Janelle' });
   await req('POST', `/api/tables/${tg4}/end-turn`, { actor: 'Muse', idempotencyKey: 'reg4-gm-end-2' });
-  r = await send(tg4, 'piece_spawned', 'Janelle', { fromSupply: 'o-supply', to: { component: 'board', cell: 0 } });
+  r = await submitTurn(tg4, 'Janelle', [
+    { type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 0 } } },
+  ], 'reg4-janelle-batch');
   const reg4Janelle = r.data.pendingId;
-  assert(r.status === 200 && r.data.pending === true, 'mid-draft table: Janelle drafts her turn');
-  r = await req('POST', `/api/tables/${tg4}/end-turn`, { actor: 'Janelle', idempotencyKey: 'reg4-janelle-submit' });
-  assert(r.status === 200 && r.data.closedPendingId === reg4Janelle, 'mid-draft table: Janelle submits');
-  r = await req('POST', `/api/tables/${tg4}/end-turn`, { actor: 'Tyler', idempotencyKey: 'reg4-tyler-submit' });
+  assert(r.status === 200 && !!reg4Janelle, 'mid-draft table: Janelle submits her turn as a batch');
+  r = await submitTurn(tg4, 'Tyler', reg4TylerBatch, 'reg4-tyler-batch-1');
   assert(r.status === 400 && /waiting for GM approval/.test(r.data.error || ''),
     'Tyler cannot submit his earlier draft while Janelle\'s turn awaits approval (defect B)');
   const reg4TylerView = await getState(tg4, 'Tyler');
-  const reg4DraftAfter = reg4TylerView.pending.find((p) => p.id === reg4Draft);
-  assert(reg4DraftAfter && reg4DraftAfter.open === true,
-    'the blocked submission leaves Tyler\'s draft open and untouched');
+  assert(!reg4TylerView.pending.some((p) => p.actor === 'Tyler'),
+    'the blocked submission created nothing server-side — Tyler\'s draft survives in his client alone');
   r = await req('POST', `/api/tables/${tg4}/approve-turn`, { actor: 'Muse', pendingId: reg4Janelle });
   assert(r.status === 200, 'mid-draft table: the GM approves Janelle\'s turn');
   await send(tg4, 'marker_set', 'Muse', { key: 'current_turn', value: 'Tyler' });
   await req('POST', `/api/tables/${tg4}/end-turn`, { actor: 'Muse', idempotencyKey: 'reg4-gm-end-3' });
-  r = await req('POST', `/api/tables/${tg4}/end-turn`, { actor: 'Tyler', idempotencyKey: 'reg4-tyler-submit-2' });
-  assert(r.status === 200 && r.data.closedPendingId === reg4Draft,
+  r = await submitTurn(tg4, 'Tyler', reg4TylerBatch, 'reg4-tyler-batch-2');
+  assert(r.status === 200 && !!r.data.pendingId,
     'once play returns to Tyler, his surviving draft submits normally');
+  const reg4Landed = (await getState(tg4, 'Tyler')).pending.find((p) => p.id === r.data.pendingId);
+  assert(reg4Landed && reg4Landed.actions.length === 1 && reg4Landed.open === false,
+    'the resubmitted draft is one closed pending entry holding its action');
 
   // === Setup registry + Splendor (game configs as data) =====================
   r = await req('GET', '/api/setups');
@@ -772,26 +960,32 @@ try {
     'three nobles face up, each worth 3 with a bonus cost');
 
   // The Splendor table is laid out on a board surface (placement is config
-  // data for the zoomable board view); the counters stay off the board.
+  // data for the zoomable board view); the prestige counters stay off the
+  // board, and held gems are token pieces in the on-board pool zones.
   // The layout is packed tight at card proportions: the card zones declare
   // `holds: 'card'` and their rects are maxima the renderer frames tight
   // around the cards in them, so slots/decks/zones no longer sprawl.
   assert(spc['table-board'] && spc['table-board'].kind === 'board' &&
-    spc['table-board'].width === 16 && spc['table-board'].height === 23,
-    'splendor declares a 16×23 board surface');
-  assert(canon(spc['nobles'].at) === canon({ x: 2.25, y: 0, w: 6, h: 3.5 }),
-    'the nobles zone is placed along the top of the board');
-  assert(canon(spc['deck-1'].at) === canon({ x: 0, y: 15.5, w: 2, h: 3.5 }),
+    spc['table-board'].width === 21 && spc['table-board'].height === 24.5,
+    'splendor declares a 21×24.5 board surface (rearranged 14 Dec 2026: grouped, card-proportioned, no dead sprawl)');
+  assert(canon(spc['nobles'].at) === canon({ x: 2.25, y: 3.5, w: 6, h: 3.25 }),
+    'the nobles zone sits in the row beneath Player 2\'s bought band, beside the noble deck');
+  assert(canon(spc['deck-1'].at) === canon({ x: 0, y: 14, w: 2, h: 3.25 }),
     'the tier I deck is placed at the left of its row, at card size');
-  assert(canon(spc['tier-1-slot-1'].at) === canon({ x: 2.25, y: 15.5, w: 2.5, h: 3.5 }),
-    'tier I slot 1 is placed beside its deck, at card proportions');
-  assert(canon(spc['tier-3-slot-4'].at) === canon({ x: 10.5, y: 8, w: 2.5, h: 3.5 }),
+  assert(canon(spc['tier-1-slot-1'].at) === canon({ x: 2.25, y: 14, w: 2.25, h: 3.25 }),
+    'tier I slot 1 is placed beside its deck, at true card proportions');
+  assert(canon(spc['tier-3-slot-4'].at) === canon({ x: 9.75, y: 7, w: 2.25, h: 3.25 }),
     'tier III slot 4 is placed at the end of the top tier row');
-  assert(canon(spc['gem-gold'].at) === canon({ x: 13.5, y: 13.75, w: 2.5, h: 2.5 }),
-    'the gem bank runs down the right edge of the board');
-  assert(canon(spc['p1-cards'].at) === canon({ x: 5.25, y: 19.5, w: 7.75, h: 3.5 }) &&
-    canon(spc['p2-cards'].at) === canon({ x: 0, y: 4, w: 13, h: 3.5 }),
+  assert(canon(spc['gem-gold'].at) === canon({ x: 15.25, y: 11.8, w: 2.5, h: 2.25 }),
+    'the gem bank is a compact 2×3 block immediately right of the tier rows');
+  assert(canon(spc['p1-cards'].at) === canon({ x: 0, y: 21, w: 18, h: 3.25 }) &&
+    canon(spc['p2-cards'].at) === canon({ x: 0, y: 0, w: 21, h: 3.25 }),
     'bought-card areas sit along each player\'s own edge of the board');
+  assert(spc['p1-cards'].at.w >= 18 && spc['p2-cards'].at.w >= 20,
+    'bought-card areas stay wide enough that a dozen bought cards sit at a readable fan step');
+  assert(canon(spc['p1-gems'].at) === canon({ x: 0, y: 17.5, w: 7.5, h: 3.25 }) &&
+    canon(spc['p2-gems'].at) === canon({ x: 13.25, y: 3.5, w: 7.5, h: 3.25 }),
+    'each player\'s gem pool sits on the board along their own edge, by their card areas');
   assert(spc['nobles'].holds === 'card' && spc['tier-2-slot-3'].holds === 'card' &&
     spc['p1-cards'].holds === 'card' && spc['p2-reserved'].holds === 'card',
     'splendor card zones designate themselves with holds: "card" (config data)');
@@ -801,26 +995,186 @@ try {
       a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
     let bad = null;
     for (const c of placed) {
-      if (c.at.x < 0 || c.at.y < 0 || c.at.x + c.at.w > 16 || c.at.y + c.at.h > 23) bad = `${c.id} out of bounds`;
+      if (c.at.x < 0 || c.at.y < 0 || c.at.x + c.at.w > 21 || c.at.y + c.at.h > 24.5) bad = `${c.id} out of bounds`;
       for (const o of placed) if (o !== c && overlap(c.at, o.at)) bad = `${c.id} overlaps ${o.id}`;
     }
     assert(bad === null, `splendor board geometry: no overlaps, nothing out of bounds${bad ? ` (${bad})` : ''}`);
   }
-  assert(!('at' in spc['p1-prestige']) && !('at' in spc['p2-gem-gold']),
-    'splendor counters carry no board placement (side panel)');
+  assert(!('at' in spc['p1-prestige']) && !('at' in spc['p2-prestige']),
+    'splendor prestige counters carry no board placement (side panel)');
+  assert(!spc['p1-gem-emerald'] && !spc['p2-gem-gold'],
+    'splendor has no held-gem counters — held gems are token pieces in the pools');
   assert(noblePieces.every((p) => typeof p.location.x === 'number' && typeof p.location.y === 'number'),
     'dealt nobles carry their spread positions within the nobles zone');
-  for (const z of ['nobles', 'p1-cards', 'p1-reserved', 'p2-cards', 'p2-reserved']) {
+  for (const z of ['nobles', 'p1-cards', 'p1-reserved', 'p2-cards', 'p2-reserved', 'p1-gems', 'p2-gems']) {
     assert(spc[z] && spc[z].kind === 'zone', `splendor zone ${z} exists`);
   }
   for (const p of ['p1', 'p2']) {
     assert(spc[`${p}-prestige`] && spc[`${p}-prestige`].value === 0, `${p} prestige counter starts at 0`);
-    for (const g of ['emerald', 'sapphire', 'ruby', 'diamond', 'onyx', 'gold']) {
-      assert(spc[`${p}-gem-${g}`] && spc[`${p}-gem-${g}`].value === 0, `${p} ${g} counter starts at 0`);
-    }
+    assert(['emerald', 'sapphire', 'ruby', 'diamond', 'onyx', 'gold'].every((g) => !spc[`${p}-gem-${g}`]),
+      `${p} has no held-gem counters (its tokens live in the ${p} pool)`);
   }
   assert(spState.seats.length === 2 && spState.seats.every((s) => !s.claimedBy),
     'splendor table seats two players, unclaimed');
+
+  // === Ninety-nine (classic deck; 3-player + 2-player dummy) ================
+  assert(registryIds.includes('ninety-nine') && registryIds.includes('ninety-nine-dummy'),
+    'registry contains both Ninety-nine setups');
+  const nnRegistry = (await req('GET', '/api/setups')).data.setups || [];
+  const nnEntry = nnRegistry.find((s) => s.id === 'ninety-nine');
+  assert(nnEntry && typeof nnEntry.brief === 'string' && nnEntry.brief.includes('pagat.com') &&
+    nnEntry.brief.includes('club = 3'),
+    'the Ninety-nine registry entry carries the pagat-sourced brief with the suit-code bidding');
+  const nnDummyEntry = nnRegistry.find((s) => s.id === 'ninety-nine-dummy');
+  assert(nnDummyEntry && nnDummyEntry.brief.includes('CLUBS trump') && nnDummyEntry.brief.includes('dummy'),
+    'the dummy registry entry carries its brief (first deal clubs trump, dummy rules)');
+
+  const zoneCounts = (st) => {
+    const counts = {};
+    for (const p of Object.values(st.pieces)) {
+      const z = p.location.component;
+      counts[z] = (counts[z] || 0) + 1;
+    }
+    return counts;
+  };
+  const geometryOk = (st) => {
+    const comps = Object.fromEntries(st.components.map((c) => [c.id, c]));
+    const board = comps['table-board'];
+    const placed = Object.values(comps).filter((c) => c.at);
+    const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (const c of placed) {
+      if (c.at.x < 0 || c.at.y < 0 || c.at.x + c.at.w > board.width || c.at.y + c.at.h > board.height) return `${c.id} out of bounds`;
+      for (const o of placed) if (o !== c && overlap(c.at, o.at)) return `${c.id} overlaps ${o.id}`;
+    }
+    return null;
+  };
+
+  r = await req('POST', '/api/tables', { setupId: 'ninety-nine' });
+  assert(r.status === 201, 'ninety-nine (3-player) table created from its setupId');
+  const nn = r.data.tableId;
+  const nnState = await getState(nn);
+  const nnc = Object.fromEntries(nnState.components.map((c) => [c.id, c]));
+  const nnCounts = zoneCounts(nnState);
+  assert(nnCounts['p1-hand'] === 12 && nnCounts['p2-hand'] === 12 && nnCounts['p3-hand'] === 12 &&
+    Object.values(nnState.pieces).length === 36,
+    'ninety-nine deals 12 cards to each of the three hands (36-card pack, fully dealt)');
+  assert(nnc['deck'] && nnc['deck'].remaining === 0, 'the ninety-nine deck is empty after the deal');
+  {
+    // Read anonymously, the dealt hands are already private (see the
+    // redaction section below): 36 unique playing-card pieces is what
+    // an outsider can verify. The pack's ranks and suit colours are
+    // pinned where a full read is legitimate — the deck tests, and the
+    // owner/GM reads in the redaction section.
+    const dealt = Object.values(nnState.pieces);
+    assert(dealt.length === 36 && new Set(dealt.map((p) => p.id)).size === 36 &&
+      dealt.every((p) => p.kind === 'playing-card'),
+      'the deal puts 36 unique playing-card pieces on the table');
+  }
+  assert(nnc['table-board'].width === 17.5 && nnc['table-board'].height === 15.5 &&
+    geometryOk(nnState) === null,
+    'ninety-nine board geometry: 17.5×15.5, no overlaps, nothing out of bounds');
+  assert(nnc['p1-hand'].holds === 'card' && nnc['trick'].holds === 'card' &&
+    nnc['p1-score'].value === 0 && nnc['p3-score'].value === 0 && !('at' in nnc['p1-score']),
+    'ninety-nine hands/trick are card zones; score counters start at 0 in the side panel');
+  assert(nnState.seats.length === 3 && nnState.seats.every((s) => !s.claimedBy),
+    'ninety-nine table seats three players, unclaimed');
+
+  r = await req('POST', '/api/tables', { setupId: 'ninety-nine-dummy' });
+  assert(r.status === 201, 'ninety-nine (2-player + dummy) table created from its setupId');
+  const ndState = await getState(r.data.tableId);
+  const ndCounts = zoneCounts(ndState);
+  assert(ndCounts['p1-hand'] === 12 && ndCounts['p2-hand'] === 12 &&
+    ndCounts['dummy-hand'] === 9 && ndCounts['dummy-bid'] === 3 &&
+    Object.values(ndState.pieces).length === 36,
+    'the dummy game deals 12 to each live player, 9 to the dummy hand and its top 3 to the dummy bid');
+  assert(ndState.seats.length === 2 && geometryOk(ndState) === null,
+    'the dummy table seats two players; its board geometry is clean');
+
+  // === Private player areas: per-viewer redaction ==========================
+  // A zone may declare `private: '<seatId>'`: its contents are returned in
+  // full only to that seat's holder and the GM. Everyone else — anonymous
+  // included — gets face-down stubs (id, kind, location, count) with NO
+  // prototype data, on every read path. Redaction is server-side: the
+  // hidden faces are simply not in the payload.
+  assert(nnc['p1-hand'].private === 'P1' && nnc['p2-hand'].private === 'P2' &&
+    nnc['p3-hand'].private === 'P3' && !('at' in nnc['p1-hand']) && !('at' in nnc['p2-hand']),
+    'ninety-nine hands declare their owning seats (private areas) and sit off the board');
+  const handOf = (st, zone) => Object.values(st.pieces).filter((p) => p.location.component === zone);
+  await send(nn, 'seat_claimed', 'Tyler', { seat: 'P1', username: 'Tyler' });
+  await send(nn, 'seat_claimed', 'Janelle', { seat: 'P2', username: 'Janelle' });
+  const asTyler = await getState(nn, 'Tyler');
+  const asJanelle = await getState(nn, 'Janelle');
+  const asAnon = await getState(nn);
+  const tyHand = handOf(asTyler, 'p1-hand');
+  assert(tyHand.length === 12 && tyHand.every((p) => typeof p.rank === 'string' && !p.hidden),
+    'the owner reads their own private hand in full');
+  assert(tyHand.every((p) => ['A', 'K', 'Q', 'J', '10', '9', '8', '7', '6'].includes(p.rank) &&
+    ((p.suit === 'hearts' || p.suit === 'diamonds') === (p.color === '#c0272d'))),
+    'the owner\'s cards are real pack cards declaring their suit colours');
+  const jViewOfTy = handOf(asJanelle, 'p1-hand');
+  assert(jViewOfTy.length === 12 &&
+    jViewOfTy.every((p) => p.hidden === true && !('rank' in p) && !('suit' in p) &&
+      !('suitGlyph' in p) && p.label === 'Face-down card'),
+    'an opponent reads count-only face-down stubs for Tyler\'s hand (12 cards, no prototype data)');
+  assert(handOf(asAnon, 'p1-hand').every((p) => p.hidden === true) &&
+    handOf(asAnon, 'p2-hand').every((p) => p.hidden === true),
+    'an anonymous reader gets stubs for every private hand');
+  {
+    const janelleJson = JSON.stringify(asJanelle);
+    assert(tyHand.every((p) => !janelleJson.includes(p.label)),
+      'no label of any card in Tyler\'s hand appears anywhere in Janelle\'s state payload');
+  }
+  // Movements into / out of / within a private area.
+  const playedCard = tyHand[0];
+  await send(nn, 'piece_moved', 'Tyler', { pieceId: playedCard.id, to: { component: 'trick' } });
+  const jAfterPlay = await getState(nn, 'Janelle');
+  const inTrick = Object.values(jAfterPlay.pieces).find((p) => p.id === playedCard.id);
+  assert(inTrick && inTrick.label === playedCard.label && !inTrick.hidden,
+    'a card moved out of a private area into a public zone is fully visible to everyone');
+  assert(handOf(jAfterPlay, 'p1-hand').length === 11 &&
+    handOf(jAfterPlay, 'p1-hand').every((p) => p.hidden),
+    'Tyler\'s hand count drops to 11 for Janelle, still face-down');
+  const tySecond = handOf(await getState(nn, 'Tyler'), 'p1-hand')[0];
+  await send(nn, 'piece_moved', 'Tyler', { pieceId: tySecond.id, to: { component: 'p1-hand' } });
+  assert(handOf(await getState(nn, 'Janelle'), 'p1-hand').every((p) => p.hidden),
+    'a card moved within a private area stays hidden from opponents');
+  // The ledger and the events feed redact too (prevState snapshots + texts).
+  const jHandNow = handOf(await getState(nn, 'Janelle'), 'p2-hand');
+  await send(nn, 'piece_moved', 'Janelle', { pieceId: jHandNow[0].id, to: { component: 'p2-hand' } });
+  const ledgerForTyler = await getLedger(nn, 'Tyler');
+  const jMove = ledgerForTyler.flatMap((e) => e.actions).find((a) => a.type === 'piece_moved' && a.actor === 'Janelle');
+  assert(jMove && jMove.text === 'Janelle moved a face-down card',
+    'the ledger scrubs the text of a movement inside another player\'s private area');
+  {
+    const ledgerJson = JSON.stringify(ledgerForTyler);
+    assert(jHandNow.every((p) => !ledgerJson.includes(p.label)),
+      'no card from Janelle\'s hand is named anywhere in Tyler\'s ledger (snapshots included)');
+  }
+  const feedForTyler = (await req('GET', `/api/tables/${nn}/events?since=-1&as=Tyler`)).data.events;
+  const feedMove = feedForTyler.find((a) => a.type === 'piece_moved' && a.actor === 'Janelle');
+  assert(feedMove && feedMove.text === 'Janelle moved a face-down card',
+    'the events feed scrubs hidden movements for other readers');
+  const feedForJanelle = (await req('GET', `/api/tables/${nn}/events?since=-1&as=Janelle`)).data.events;
+  const feedOwn = feedForJanelle.find((a) => a.type === 'piece_moved' && a.actor === 'Janelle');
+  assert(feedOwn && feedOwn.text.includes(jHandNow[0].label),
+    'the actor\'s own feed keeps her movement in full');
+  // The GM sees everything; a non-owner on a GM table still sees stubs.
+  r = await req('POST', '/api/tables', { setupId: 'ninety-nine', gm: true, gmUsername: 'NinetyGM' });
+  const ng = r.data.tableId;
+  await send(ng, 'seat_claimed', 'Tyler', { seat: 'P1', username: 'Tyler' });
+  assert(handOf(await getState(ng, 'NinetyGM'), 'p1-hand').every((p) => typeof p.rank === 'string'),
+    'the GM reads every private hand in full');
+  assert(handOf(await getState(ng, 'Janelle'), 'p1-hand').every((p) => p.hidden),
+    'on a GM table a non-owner still reads stubs');
+  // The dummy's hand is public by design; an unclaimed seat's hand is
+  // hidden from everyone but a GM.
+  r = await req('POST', '/api/tables', { setupId: 'ninety-nine-dummy' });
+  const ndPublic = await getState(r.data.tableId, 'Tyler');
+  assert(handOf(ndPublic, 'dummy-hand').length === 9 &&
+    handOf(ndPublic, 'dummy-hand').every((p) => typeof p.rank === 'string' && !p.hidden),
+    'the dummy hand is public: full faces for any reader');
+  assert(handOf(ndPublic, 'p2-hand').every((p) => p.hidden),
+    'an unclaimed seat\'s hand is hidden from everyone (no holder, no view)');
 
   // Stack draws deal distinct cards and decrement; returning restores.
   const draw1 = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'deck-1', to: { component: 'p1-reserved' } });
@@ -856,6 +1210,28 @@ try {
     canon(drawnC.cost) === canon(drawnA.cost) && canon(drawnC.bonus) === canon(drawnA.bonus),
     'the returned card is the next one dealt again (stack order preserved)');
 
+  // Taking gems is a physical take: a token piece moves from a bank supply
+  // into the player's pool zone — the ordinary generic spawn, nothing
+  // Splendor-specific — and the bank counts down. The taken token carries
+  // no in-zone spot; arranging it in the pool is the renderer's job.
+  const take1 = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'gem-emerald', to: { component: 'p1-gems' } });
+  const take2 = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'gem-ruby', to: { component: 'p1-gems' } });
+  assert(take1.status === 200 && take2.status === 200, 'taking gems from the bank into a player pool succeeds');
+  spState = await getState(sp);
+  const poolGems = Object.values(spState.pieces).filter((p) => p.location.component === 'p1-gems');
+  assert(poolGems.length === 2 && poolGems.every((p) => p.kind === 'gem') &&
+    poolGems.some((p) => p.label === 'Emerald') && poolGems.some((p) => p.label === 'Ruby'),
+    'the pool holds the taken gem tokens as pieces');
+  assert(poolGems.every((p) => typeof p.location.x !== 'number' && typeof p.location.y !== 'number'),
+    'taken tokens carry no in-zone position (the renderer arranges them in the pool)');
+  assert(spComps(spState)['gem-emerald'].remaining === 3 && spComps(spState)['gem-ruby'].remaining === 3,
+    'the bank supplies count down as tokens are taken');
+  const payBack = await send(sp, 'piece_removed', 'Tester', { pieceId: poolGems[0].id });
+  assert(payBack.status === 200, 'paying a token back to the bank succeeds');
+  spState = await getState(sp);
+  assert(Object.values(spState.pieces).filter((p) => p.location.component === 'p1-gems').length === 1,
+    'the paid token leaves the pool');
+
   // A GM-run Splendor table with no explicit brief inherits the config's.
   r = await req('POST', '/api/tables', { setupId: 'splendor', gm: true, gmUsername: 'SplendorGM' });
   assert(r.status === 201, 'GM-run splendor table created');
@@ -863,6 +1239,85 @@ try {
   assert(spGmState.gmMode === true && typeof spGmState.brief === 'string' &&
     spGmState.brief.includes('15 prestige'),
     'GM splendor table defaults to the bundled brief');
+  assert(spGmState.brief.includes('into your pool') && spGmState.brief.includes('more than 10 tokens'),
+    'the bundled brief describes taking and holding gems as token movement');
+  assert(!spGmState.brief.includes('counter_changed') && !spGmState.brief.includes('bank pool minus'),
+    'the brief no longer records held gems as counters');
+
+  // --- end-turn signal on an open table: a social signal, not a gate --------
+  // Tyler (14 Dec 2026): on a freeform table a player should be able to
+  // signal they are done — the ledger logs "Tyler ended their turn" and
+  // the other player's page toasts it. The client sends the signal as an
+  // annotation action flagged payload.signal === 'end_turn' (the generic
+  // vocabulary — the end-turn endpoint alone creates no entry of its
+  // own), then closes the entry with the ordinary end-turn call. This
+  // section mirrors those exact calls and checks the ledger shape, the
+  // state invariance, and that play stays free afterwards.
+  const createdEt = await req('POST', '/api/tables', { setupId: 'tic-tac-toe' });
+  assert(createdEt.status === 201, 'end-turn signal: open table created');
+  const te = createdEt.data.tableId;
+  r = await send(te, 'seat_claimed', 'Tyler', { seat: 'X', username: 'Tyler' });
+  assert(r.status === 200, 'end-turn signal: Tyler claims seat X');
+  r = await send(te, 'seat_claimed', 'Janelle', { seat: 'O', username: 'Janelle' });
+  assert(r.status === 200, 'end-turn signal: Janelle claims seat O');
+
+  // Tyler plays a move (his turn entry opens), then ends his turn.
+  r = await send(te, 'piece_spawned', 'Tyler', { fromSupply: 'x-supply', to: { component: 'board', cell: 4 } });
+  assert(r.status === 200, 'end-turn signal: Tyler places his cross');
+  const etBefore = await getState(te);
+  const etEntriesBefore = (await getLedger(te)).length;
+  r = await send(te, 'annotation', 'Tyler', { text: 'Tyler ended their turn', signal: 'end_turn' });
+  assert(r.status === 200 && r.data.entrySeq === etEntriesBefore - 1,
+    'the signal annotation lands in Tyler\'s open turn entry (no entry of its own)');
+  r = await req('POST', `/api/tables/${te}/end-turn`, { actor: 'Tyler', idempotencyKey: 'et-tyler-1' });
+  assert(r.status === 200, 'the ordinary end-turn call still closes the entry');
+  let etEntries = await getLedger(te);
+  const tylerTurn = etEntries[etEntries.length - 1];
+  assert(etEntries.length === etEntriesBefore && tylerTurn.actor === 'Tyler' && tylerTurn.open === false,
+    'the turn entry is Tyler\'s, closed, and the signal added no extra entry');
+  const tylerSignal = tylerTurn.actions[tylerTurn.actions.length - 1];
+  assert(tylerTurn.actions.length === 2 && tylerSignal.type === 'annotation' &&
+    tylerSignal.text === 'Tyler ended their turn' && tylerSignal.payload.signal === 'end_turn',
+    'the entry reads "…placed a piece, Tyler ended their turn" with the signal flag intact');
+  const etAfter = await getState(te);
+  assert(canon(etAfter.pieces) === canon(etBefore.pieces) &&
+    canon(etAfter.markers) === canon(etBefore.markers) &&
+    canon(etAfter.seats) === canon(etBefore.seats) &&
+    canon(etAfter.components) === canon(etBefore.components),
+    'the signal changed no pieces, markers, seats or components');
+  assert(etAfter.eventCount === etBefore.eventCount + 1,
+    'the only state change is the action counter (the annotation itself)');
+
+  // Janelle has made no moves: her signal stands alone as one new entry.
+  const etBeforeJ = await getState(te);
+  const etEntriesBeforeJ = (await getLedger(te)).length;
+  const etFeedBeforeJ = (await getEvents(te, -1)).latest;
+  r = await send(te, 'annotation', 'Janelle', { text: 'Janelle ended their turn', signal: 'end_turn' });
+  assert(r.status === 200, 'end-turn signal: Janelle signals with no moves made');
+  etEntries = await getLedger(te);
+  const janelleTurn = etEntries[etEntries.length - 1];
+  assert(etEntries.length === etEntriesBeforeJ + 1 && janelleTurn.actor === 'Janelle' &&
+    janelleTurn.actions.length === 1 && janelleTurn.actions[0].type === 'annotation' &&
+    janelleTurn.actions[0].payload.signal === 'end_turn',
+    'a signal with no moves is exactly one new entry holding exactly the signal action');
+  const etAfterJ = await getState(te);
+  assert(canon(etAfterJ.pieces) === canon(etBeforeJ.pieces) &&
+    canon(etAfterJ.markers) === canon(etBeforeJ.markers) &&
+    canon(etAfterJ.seats) === canon(etBeforeJ.seats) &&
+    canon(etAfterJ.components) === canon(etBeforeJ.components) &&
+    etAfterJ.eventCount === etBeforeJ.eventCount + 1,
+    'Janelle\'s standalone signal also changed nothing but the action counter');
+  const etFeed = await getEvents(te, etFeedBeforeJ);
+  assert(etFeed.events.some((a) => a.type === 'annotation' && a.actor === 'Janelle' &&
+    a.payload && a.payload.signal === 'end_turn'),
+    'the events feed carries the signal flag (what the other page\'s toast hook consumes)');
+  r = await req('POST', `/api/tables/${te}/end-turn`, { actor: 'Janelle', idempotencyKey: 'et-janelle-1' });
+  assert(r.status === 200 && (await getLedger(te)).length === etEntriesBeforeJ + 1,
+    'Janelle\'s end-turn call closes her signal entry and adds nothing');
+
+  // Freedom of play is untouched: having "ended", Tyler can still move.
+  r = await send(te, 'piece_spawned', 'Tyler', { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } });
+  assert(r.status === 200, 'after ending his turn, Tyler can still move — the signal is not a gate');
 
   // === Board canvas (generic board surface + placement data) ==================
   // A board is a component like any other. Placement (`at`) is config data

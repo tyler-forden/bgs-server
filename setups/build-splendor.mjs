@@ -214,54 +214,83 @@ function shuffled(arr, seed) {
 const BRIEF = `Splendor — 2 players. A race to 15 prestige points.
 
 THE TABLE
-- Bank: six gem supplies (4 tokens per colour, 5 gold). Gold is wild — it pays as any colour.
+- Bank: six gem supplies (4 tokens per colour, 5 gold). Gold is wild — it pays as any colour. The tokens sitting in a bank supply are what is available to take: a colour can be taken only while its supply lasts, and tokens paid back return to the supply for the other player.
+- Gem pools: the tokens you hold are physical pieces in your pool zone on the board, beside your own card areas. There are no held-gem counters — taking and paying gems moves token pieces between the bank and your pool, and what you hold is exactly what sits in your pool.
 - Decks: Tier I / II / III decks are stacks — drawing deals the top card. Four face-up slots per tier.
 - Nobles: three noble tiles face up. A noble's pips are the card BONUSES it requires (not tokens); a noble is worth 3 prestige.
-- Side-panel counters are the record of held gems: each player has a gem counter per colour and a prestige counter. Taking or paying gems is recorded as counter_changed movements. A colour's available count is its bank pool minus both players' held counters of that colour (gold likewise).
+- Prestige: each player's prestige counter sits in the side panel — the one counter this game uses.
 
 A TURN — one action, then play passes:
-1. Take gems: EITHER 3 tokens of different colours, OR 2 of one colour if that colour's available count is at least 4 before taking. Adjust your gem counters.
-2. Buy a card: take one face-up card or one of your reserved cards. Its cost is paid from your held gems; each bought card you own gives a permanent bonus of its colour, paying 1 of that colour toward every cost (bonuses are never spent); gold covers any shortfall. Move the card to your bought-cards area, lower your gem counters by the tokens you actually paid, raise your prestige counter by the card's points, and refill the empty face-up slot from that tier's deck (spawn from the deck supply into the slot).
-3. Reserve a card: move one face-up card — or draw the top card of a deck — into your reserved area (maximum 3 reserved), and take 1 gold if any is available (+1 gold counter). Refill any face-up slot you took from.
+1. Take gems: EITHER move 3 tokens of different colours from the bank into your pool, OR move 2 tokens of one colour if at least 4 of that colour remain in the bank before taking.
+2. Buy a card: take one face-up card or one of your reserved cards. Pay its cost by moving tokens from your pool back to the bank: each bought card you own gives a permanent bonus of its colour, paying 1 of that colour toward every cost (bonuses are never spent), and gold covers any shortfall — so the tokens you actually move are the cost minus your bonuses, with gold for the rest. Move the card to your bought-cards area, raise your prestige counter by the card's points, and refill the empty face-up slot from that tier's deck (spawn from the deck supply into the slot).
+3. Reserve a card: move one face-up card — or draw the top card of a deck — into your reserved area (maximum 3 reserved), and take 1 gold token from the bank into your pool if any remains. Refill any face-up slot you took from.
 
-HAND LIMIT: after your action, if you hold more than 10 gems in total, return the excess (lower your counters) as part of the same turn.
+HAND LIMIT: after your action, if your pool holds more than 10 tokens in total, return the excess to the bank (move the pieces back) as part of the same turn.
 
 NOBLES: at the end of your turn, if your bought cards' bonuses meet a face-up noble's requirements, that noble visits you: move its tile to your bought-cards area and add 3 to your prestige counter. At most one noble per turn; if two qualify, the player chooses (annotate the choice).
 
 WINNING: the first player to reach 15 prestige triggers the final round — play continues until both players have had the same number of turns, then the most prestige wins. Tie-break: fewer bought cards wins; still tied is a draw.
 
-GM DUTIES (GM-run tables): approve each submitted turn after checking it against the rules above (one action per turn; takes within the available pool; payments cover the cost after bonuses, gold wild; the hand limit observed). Track nothing the table doesn't show — the counters, zones and ledger are the whole record. Refill face-up slots and move noble tiles as part of the approved turn when the player's own movements didn't. Pass play with the current_turn marker. When the game ends, annotate the winner and the final prestige scores.`;
+GM DUTIES (GM-run tables): approve each submitted turn after checking it against the rules above (one action per turn; takes only from what the bank actually holds; payments cover the cost after bonuses, gold wild; the hand limit observed — count the token pieces in the player's pool). Track nothing the table doesn't show — the bank supplies, the pools, the card zones, the prestige counters and the ledger are the whole record. Refill face-up slots and move noble tiles as part of the approved turn when the player's own movements didn't. Pass play with the current_turn marker. When the game ends, annotate the winner and the final prestige scores.`;
 
 // Board layout — PRESENTATION DATA ONLY. The setup declares one `board`
-// surface (16 × 23 board units) and an `at: { x, y, w, h }` for every
+// surface (21 × 24.5 board units) and an `at: { x, y, w, h }` for every
 // component that sits on it; the renderer draws those components in those
 // slots inside a zoomable viewport. The engine never reads the geometry,
-// no movement changes, and the counters stay off the board (side panel).
-// Geometry: bank down the right edge; the nobles and Player 2's reserved
-// cards along the top, Player 2's bought cards in a band beneath them;
-// the three tier rows (deck left, four face-up slots beside it) down the
-// middle; Player 1's areas along the bottom. The card zones declare
-// `holds: 'card'` and their `at` rects are sized as MAXIMA at card
-// proportions — the renderer frames them tight around the cards actually
-// in them (see "Tight card zones" in web/render.js), so an empty slot is
-// one card-sized outline, not a sprawling empty rect.
-const BOARD = { id: 'table-board', kind: 'board', label: 'Splendor table', width: 16, height: 23 };
-const TIER_Y = { 3: 8, 2: 11.75, 1: 15.5 };
+// no movement changes, and the prestige counters stay off the board
+// (side panel).
+//
+// Rearranged 14 Dec 2026 (Tyler: the old 26 × 28 sprawled — the tier
+// rows spanned barely half the width, the bank sat in a far-right
+// column, and roughly a quarter of the surface was dead grid). The new
+// layout groups what belongs together and sizes slots at TRUE card
+// proportions: a card is 86×116 px and its tight frame is 98×128, so a
+// face-up slot is 2.25 × 3.25 units (108×156 px — frame + slot title),
+// not the old 2.5 × 3.5. Player 2's bought band runs full-width along
+// the top; beneath it one row carries the nobles deck, the nobles,
+// Player 2's reserved cards and Player 2's gem pool; the three tier
+// rows (deck left, four slots beside it) sit in the middle with the
+// BANK as a compact 2×3 block immediately to their right — takes are
+// made while looking at the tiers, so the bank lives beside them, not
+// across the board; Player 1's pool and reserved cards sit directly
+// under the tiers, and Player 1's bought band closes the bottom. The
+// bought bands stay wide (21 and 18 units): a bought-cards zone fills
+// up over a game and its cards fan tighter as the row outgrows its
+// width, and at these widths a dozen bought cards still sit at a
+// readable step. The card zones declare `holds: 'card'` and their
+// `at` rects are MAXIMA — the renderer frames them tight around the
+// cards actually in them (see "Tight card zones" in web/render.js), so
+// an empty slot is one card-sized outline, not a sprawling empty rect.
+// The pool zones are sized for a double handful of tokens: at token
+// size the renderer's zone grid fits six across and two rows in them —
+// twelve tokens, over the 10-token hand limit (payment changeover
+// included).
+const BOARD = { id: 'table-board', kind: 'board', label: 'Splendor table', width: 21, height: 24.5 };
+const TIER_Y = { 3: 7, 2: 10.5, 1: 14 };
 const AT = {
-  nobles: { x: 2.25, y: 0, w: 6, h: 3.5 },
-  'noble-deck': { x: 0, y: 0, w: 2, h: 3.5 },
-  'p2-cards': { x: 0, y: 4, w: 13, h: 3.5 },
-  'p2-reserved': { x: 8.5, y: 0, w: 4.75, h: 3.5 },
-  'p1-reserved': { x: 0, y: 19.5, w: 5, h: 3.5 },
-  'p1-cards': { x: 5.25, y: 19.5, w: 7.75, h: 3.5 },
+  'p2-cards': { x: 0, y: 0, w: 21, h: 3.25 },
+  'noble-deck': { x: 0, y: 3.5, w: 2, h: 3.25 },
+  nobles: { x: 2.25, y: 3.5, w: 6, h: 3.25 },
+  'p2-reserved': { x: 8.5, y: 3.5, w: 4.5, h: 3.25 },
+  'p2-gems': { x: 13.25, y: 3.5, w: 7.5, h: 3.25 },
+  'p1-gems': { x: 0, y: 17.5, w: 7.5, h: 3.25 },
+  'p1-reserved': { x: 7.75, y: 17.5, w: 4.5, h: 3.25 },
+  'p1-cards': { x: 0, y: 21, w: 18, h: 3.25 },
 };
-['emerald', 'sapphire', 'ruby', 'diamond', 'onyx', 'gold'].forEach((key, i) => {
-  AT[`gem-${key}`] = { x: 13.5, y: i * 2.75, w: 2.5, h: 2.5 };
-});
+// The bank: a 2 × 3 block immediately right of the tier rows (the tier
+// slots end at x=12; the bank occupies x=12.5–17.75, y=7–14.05).
+const BANK_AT = {
+  emerald: { x: 12.5, y: 7 }, sapphire: { x: 15.25, y: 7 },
+  ruby: { x: 12.5, y: 9.4 }, diamond: { x: 15.25, y: 9.4 },
+  onyx: { x: 12.5, y: 11.8 }, gold: { x: 15.25, y: 11.8 },
+};
+for (const [key, pos] of Object.entries(BANK_AT)) {
+  AT[`gem-${key}`] = { ...pos, w: 2.5, h: 2.25 };
+}
 for (const tier of [1, 2, 3]) {
-  AT[`deck-${tier}`] = { x: 0, y: TIER_Y[tier], w: 2, h: 3.5 };
+  AT[`deck-${tier}`] = { x: 0, y: TIER_Y[tier], w: 2, h: 3.25 };
   for (let slot = 1; slot <= 4; slot++) {
-    AT[`tier-${tier}-slot-${slot}`] = { x: 2.25 + (slot - 1) * 2.75, y: TIER_Y[tier], w: 2.5, h: 3.5 };
+    AT[`tier-${tier}-slot-${slot}`] = { x: 2.25 + (slot - 1) * 2.5, y: TIER_Y[tier], w: 2.25, h: 3.25 };
   }
 }
 
@@ -315,10 +344,13 @@ function build() {
     pieces: shuffled(nobles, 1410),
   });
 
-  // Zones — nobles, face-up slots, per-player reserved/bought areas.
-  // Every one of them holds cards, so each declares `holds: 'card'`
-  // (generic config data): on the board their frames render tight around
-  // their cards instead of filling their whole declared rect.
+  // Zones — nobles, face-up slots, per-player reserved/bought areas and
+  // gem pools. The card areas declare `holds: 'card'` (generic config
+  // data): on the board their frames render tight around their cards
+  // instead of filling their whole declared rect. The gem pools hold
+  // token pieces, not cards — no designation; tokens taken into a pool
+  // carry no in-zone position and the renderer arranges them in its
+  // zone grid.
   add({ id: 'nobles', kind: 'zone', label: 'Nobles', holds: 'card' });
   for (const tier of [3, 2, 1]) {
     for (let slot = 1; slot <= 4; slot++) {
@@ -328,13 +360,13 @@ function build() {
   for (const p of [1, 2]) {
     add({ id: `p${p}-cards`, kind: 'zone', label: `Player ${p} — bought cards`, holds: 'card' });
     add({ id: `p${p}-reserved`, kind: 'zone', label: `Player ${p} — reserved cards`, holds: 'card' });
+    add({ id: `p${p}-gems`, kind: 'zone', label: `Player ${p} — gem pool` });
   }
 
-  // Counters — per-player held gems per colour + prestige.
+  // Counters — prestige only. Held gems are NOT counters in Splendor:
+  // they are token pieces sitting in the player's pool zone, taken from
+  // and paid back to the bank supplies (see the brief).
   for (const p of [1, 2]) {
-    for (const key of ['emerald', 'sapphire', 'ruby', 'diamond', 'onyx', 'gold']) {
-      add({ id: `p${p}-gem-${key}`, kind: 'counter', label: `P${p} ${GEMS[key].label}`, value: 0, min: 0 });
-    }
     add({ id: `p${p}-prestige`, kind: 'counter', label: `P${p} Prestige`, value: 0, min: 0 });
   }
 
@@ -356,7 +388,7 @@ function build() {
         'Card data: seal256/splendor assets/cards.csv (github.com/seal256/splendor), cross-validated as an identical multiset against andrzejchmura/splendor src/cards.json — 90 cards (40/30/20). Nobles: the NOBLES list in seal256/splendor pysplendor/splendor.py (10 nobles, 3 prestige each).',
       generatedBy: 'setups/build-splendor.mjs — regenerate with: node setups/build-splendor.mjs',
       notes:
-        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the counters deliberately carry no placement (side panel).',
+        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the prestige counters deliberately carry no placement (side panel), and held gems are token pieces in the on-board pool zones, not counters.',
     },
     brief: BRIEF,
     seats: [

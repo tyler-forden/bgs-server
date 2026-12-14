@@ -9,14 +9,25 @@
 // that drops it takes the whole app down with the Worker's 404
 // fallthrough (this happened on 2026-12-14; see DEPLOY.md). This script
 // refuses to write a manifest without it.
+//
+// Before walking, it refreshes web/engine.js as a byte-identical copy of
+// shared/engine.js: the browser folds movements locally (optimistic
+// moves, GM-table draft turns) with the engine's OWN applyEvent, so the
+// local fold can never drift from the server's. The copy lives in web/
+// so every serving path (this manifest, the local server, Wrangler
+// static assets) serves it at /engine.js. Never edit web/engine.js by
+// hand — edit shared/engine.js and re-run this script.
 
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const appDir = fileURLToPath(new URL('..', import.meta.url));
 const webDir = join(appDir, 'web');
 const outPath = join(appDir, 'worker', 'web-assets.js');
+
+copyFileSync(join(appDir, 'shared', 'engine.js'), join(webDir, 'engine.js'));
+console.log('refreshed web/engine.js from shared/engine.js');
 
 function walk(dir) {
   const out = [];

@@ -9,6 +9,8 @@
 //   GET  /api/tables/:id/ledger      per-turn ledger entries
 //   GET  /api/tables/:id/events      actions since ?since=N (polling)
 //   POST /api/tables/:id/events      append a generic movement
+//   POST /api/tables/:id/submit-turn a player's locally-drafted turn,
+//                                    submitted as one batch → pending entry
 //   POST /api/tables/:id/end-turn    close the open ledger entry (on a GM
 //                                    table, submits a player's pending turn)
 //   POST /api/tables/:id/approve-turn  GM publishes a pending turn
@@ -25,6 +27,8 @@ import { TableObject } from './table-object.js';
 import { hashToken, generateToken, bearerToken, pinActor } from '../shared/auth.js';
 import ticTacToe from '../setups/tic-tac-toe.json';
 import splendor from '../setups/splendor.json';
+import ninetyNine from '../setups/ninety-nine.json';
+import ninetyNineDummy from '../setups/ninety-nine-dummy.json';
 
 export { TableObject };
 
@@ -33,7 +37,7 @@ export { TableObject };
 // a file and a line here; no engine code changes. The registry is listed
 // via GET /api/setups so the front end's picker is data-driven too. (The
 // D1 `setups` table remains the per-table directory copy it always was.)
-const SETUPS = { 'tic-tac-toe': ticTacToe, splendor };
+const SETUPS = { 'tic-tac-toe': ticTacToe, splendor, 'ninety-nine': ninetyNine, 'ninety-nine-dummy': ninetyNineDummy };
 
 function json(status, obj) {
   return new Response(JSON.stringify(obj), {
@@ -114,8 +118,10 @@ export default {
           gmMode: s.gmMode,
           gmUsername: s.gmUsername,
           players: s.seats.filter((x) => x.username).map((x) => x.username),
+          currentTurn: s.markers.current_turn ?? null,
           openEntry: s.ledger.openEntry,
           pendingCount: s.pending.length,
+          lastActivityAt: s.lastActivityAt,
         });
       }
       return json(200, { tables });
@@ -164,7 +170,7 @@ export default {
       return json(201, { tableId });
     }
 
-    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|approve-turn|reject-turn|undo))?$/);
+    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|submit-turn|approve-turn|reject-turn|undo))?$/);
     if (m) {
       const [, tableId, , sub] = m;
       const stub = env.TABLE.getByName(tableId);

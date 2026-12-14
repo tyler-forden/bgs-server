@@ -20,6 +20,7 @@ import {
   validateSetup,
   createRuntime,
   appendAction,
+  submitTurnBatch,
   endTurn,
   approveTurn,
   rejectTurn,
@@ -27,6 +28,10 @@ import {
   summarize,
   visiblePending,
   allActions,
+  ledgerEntriesSince,
+  redactEntries,
+  redactPending,
+  redactAction,
 } from '../shared/engine.js';
 import { hashToken, generateToken, bearerToken, pinActor } from '../shared/auth.js';
 
@@ -113,6 +118,18 @@ async function serveStatic(req, res, url) {
     res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream' });
     res.end(data);
   } catch {
+    // /engine.js is the shared engine, copied into web/ by the asset
+    // build (worker/build-web-assets.mjs); on a fresh checkout that copy
+    // may not exist yet — serve the source it is copied from.
+    if (rel === 'engine.js') {
+      try {
+        const data = await readFile(path.join(appRoot, 'shared', 'engine.js'));
+        res.writeHead(200, { 'content-type': MIME['.js'] });
+        return res.end(data);
+      } catch {
+        /* fall through to the 404 */
+      }
+    }
     res.writeHead(404);
     res.end('not found');
   }
@@ -154,8 +171,10 @@ const server = http.createServer(async (req, res) => {
           gmMode: s.gmMode,
           gmUsername: s.gmUsername,
           players: s.seats.filter((x) => x.username).map((x) => x.username),
+          currentTurn: s.markers.current_turn ?? null,
           openEntry: s.ledger.openEntry,
           pendingCount: s.pending.length,
+          lastActivityAt: s.lastActivityAt,
         };
       });
       return sendJson(res, 200, { tables: list });
@@ -189,7 +208,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, { tableId });
     }
 
-    const tableMatch = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|approve-turn|reject-turn|undo))?$/);
+    const tableMatch = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|submit-turn|approve-turn|reject-turn|undo))?$/);
     if (tableMatch) {
       const [, tableId, , sub] = tableMatch;
       const table = tables.get(tableId);
@@ -207,10 +226,13 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, summarize(runtime, asUser));
       }
       // --- GET /api/tables/:id/ledger — per-turn entries (+ visible pending) -
+      // ?since=<actionSeq> asks for the incremental read (changed entries
+      // plus the final one); no since returns the full ledger, as always.
       if (req.method === 'GET' && sub === 'ledger') {
+        const rawSince = url.searchParams.get('since');
         return sendJson(res, 200, {
-          entries: runtime.entries,
-          pending: visiblePending(runtime, asUser),
+          entries: redactEntries(runtime, ledgerEntriesSince(runtime, rawSince === null ? null : Number(rawSince)), asUser),
+          pending: redactPending(runtime, visiblePending(runtime, asUser), asUser),
         });
       }
       // --- GET /api/tables/:id/events?since=N — flattened actions feed -------
@@ -218,7 +240,7 @@ const server = http.createServer(async (req, res) => {
         const since = Number(url.searchParams.get('since') ?? -1);
         const actions = allActions(runtime);
         return sendJson(res, 200, {
-          events: actions.filter((a) => a.seq > since),
+          events: actions.filter((a) => a.seq > since).map((a) => redactAction(runtime, a, asUser)),
           latest: actions.length - 1,
           pendingVersion: runtime.pendingVersion,
         });
@@ -239,6 +261,19 @@ const server = http.createServer(async (req, res) => {
           pending: !!result.pending,
           pendingId: result.pendingId || null,
         });
+      }
+      // --- POST /api/tables/:id/submit-turn — a player's whole turn, at once -
+      // The turn was drafted locally in the player's client; the batch is
+      // folded onto the current public state and becomes a pending entry
+      // only if every action applies (see engine submitTurnBatch).
+      if (req.method === 'POST' && sub === 'submit-turn') {
+        const body = await readJsonBody(req);
+        const pinned = pinActor(authUser, body.actor);
+        if (!pinned.ok) return sendJson(res, 403, { error: pinned.error });
+        if (pinned.username) body.actor = pinned.username;
+        const result = submitTurnBatch(runtime, body);
+        if (!result.ok) return sendJson(res, 400, { error: result.error });
+        return sendJson(res, 200, { pendingId: result.pendingId, duplicate: !!result.duplicate });
       }
       // --- POST /api/tables/:id/end-turn — close the open ledger entry -------
       // (on a GM table, a non-GM player's end-turn submits their pending turn)

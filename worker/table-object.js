@@ -19,6 +19,7 @@ import {
   createRuntime,
   restoreRuntime,
   appendAction,
+  submitTurnBatch,
   endTurn,
   approveTurn,
   rejectTurn,
@@ -26,6 +27,10 @@ import {
   summarize,
   visiblePending,
   allActions,
+  ledgerEntriesSince,
+  redactEntries,
+  redactPending,
+  redactAction,
 } from '../shared/engine.js';
 import { pinActor } from '../shared/auth.js';
 
@@ -123,9 +128,12 @@ export class TableObject {
     }
 
     if (route === '/ledger' && request.method === 'GET') {
+      // ?since=<actionSeq> asks for the incremental read (changed entries
+      // plus the final one); no since returns the full ledger, as always.
+      const rawSince = url.searchParams.get('since');
       return json(200, {
-        entries: runtime.entries,
-        pending: visiblePending(runtime, asUser),
+        entries: redactEntries(runtime, ledgerEntriesSince(runtime, rawSince === null ? null : Number(rawSince)), asUser),
+        pending: redactPending(runtime, visiblePending(runtime, asUser), asUser),
       });
     }
 
@@ -133,7 +141,7 @@ export class TableObject {
       const since = Number(url.searchParams.get('since') ?? -1);
       const actions = allActions(runtime);
       return json(200, {
-        events: actions.filter((a) => a.seq > since),
+        events: actions.filter((a) => a.seq > since).map((a) => redactAction(runtime, a, asUser)),
         latest: actions.length - 1,
         pendingVersion: runtime.pendingVersion,
       });
@@ -155,6 +163,17 @@ export class TableObject {
         pending: !!result.pending,
         pendingId: result.pendingId || null,
       });
+    }
+
+    if (route === '/submit-turn' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const pinned = pinActor(authUser, body.actor);
+      if (!pinned.ok) return json(403, { error: pinned.error });
+      if (pinned.username) body.actor = pinned.username;
+      const result = submitTurnBatch(runtime, body);
+      if (!result.ok) return json(400, { error: result.error });
+      if (!result.duplicate) await this.persist();
+      return json(200, { pendingId: result.pendingId, duplicate: !!result.duplicate });
     }
 
     if (route === '/end-turn' && request.method === 'POST') {
