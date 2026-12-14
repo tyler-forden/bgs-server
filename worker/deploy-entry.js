@@ -29,10 +29,15 @@ function contentTypeFor(path) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (request.method === 'GET' && Object.prototype.hasOwnProperty.call(ASSETS, url.pathname)) {
-      return new Response(ASSETS[url.pathname], {
+    // The root path serves the app: the manifest keys files by their web/
+    // path, so "/" must be translated to "/index.html" for the LOOKUP as
+    // well as the content type. (Translating only the content type was the
+    // 2026-12-14 regression: "/" fell through to the Worker's 404.)
+    const assetPath = url.pathname === '/' ? '/index.html' : url.pathname;
+    if (request.method === 'GET' && Object.prototype.hasOwnProperty.call(ASSETS, assetPath)) {
+      return new Response(ASSETS[assetPath], {
         status: 200,
-        headers: { 'content-type': contentTypeFor(url.pathname === '/' ? '/index.html' : url.pathname) },
+        headers: { 'content-type': contentTypeFor(assetPath) },
       });
     }
     return worker.fetch(request, env, ctx);
