@@ -4,7 +4,7 @@
  "meta": {
   "source": "Card data: seal256/splendor assets/cards.csv (github.com/seal256/splendor), cross-validated as an identical multiset against andrzejchmura/splendor src/cards.json — 90 cards (40/30/20). Nobles: the NOBLES list in seal256/splendor pysplendor/splendor.py (10 nobles, 3 prestige each).",
   "generatedBy": "setups/build-splendor.mjs — regenerate with: node setups/build-splendor.mjs",
-  "notes": "Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components' `at` placements are presentation data for the zoomable board view; the prestige counters deliberately carry no placement (side panel), and held gems are token pieces in the on-board pool zones, not counters."
+  "notes": "Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components' `at` placements are presentation data for the zoomable board view; the prestige counters deliberately carry no placement (side panel), and held gems are token pieces in the on-board pool zones, not counters. The bought-cards zones declare a display-only sort (bonus colour in GEMS order, then points, then tier); reserved zones declare none. Each player's zones and prestige counter declare `seat` (the seat they belong to): once the seat is claimed, labels and action texts show the player's name in place of the seat's."
  },
  "brief": "Splendor — 2 players. A race to 15 prestige points.\n\nTHE TABLE\n- Bank: six gem supplies (4 tokens per colour, 5 gold). Gold is wild — it pays as any colour. The tokens sitting in a bank supply are what is available to take: a colour can be taken only while its supply lasts, and tokens paid back return to the supply for the other player.\n- Gem pools: the tokens you hold are physical pieces in your pool zone on the board, beside your own card areas. There are no held-gem counters — taking and paying gems moves token pieces between the bank and your pool, and what you hold is exactly what sits in your pool.\n- Decks: Tier I / II / III decks are stacks — drawing deals the top card. Four face-up slots per tier.\n- Nobles: three noble tiles face up. A noble's pips are the card BONUSES it requires (not tokens); a noble is worth 3 prestige.\n- Prestige: each player's prestige counter sits in the side panel — the one counter this game uses.\n\nA TURN — one action, then play passes:\n1. Take gems: EITHER move 3 tokens of different colours from the bank into your pool, OR move 2 tokens of one colour if at least 4 of that colour remain in the bank before taking.\n2. Buy a card: take one face-up card or one of your reserved cards. Pay its cost by moving tokens from your pool back to the bank: each bought card you own gives a permanent bonus of its colour, paying 1 of that colour toward every cost (bonuses are never spent), and gold covers any shortfall — so the tokens you actually move are the cost minus your bonuses, with gold for the rest. Move the card to your bought-cards area, raise your prestige counter by the card's points, and refill the empty face-up slot from that tier's deck (spawn from the deck supply into the slot).\n3. Reserve a card: move one face-up card — or draw the top card of a deck — into your reserved area (maximum 3 reserved), and take 1 gold token from the bank into your pool if any remains. Refill any face-up slot you took from.\n\nHAND LIMIT: after your action, if your pool holds more than 10 tokens in total, return the excess to the bank (move the pieces back) as part of the same turn.\n\nNOBLES: at the end of your turn, if your bought cards' bonuses meet a face-up noble's requirements, that noble visits you: move its tile to your bought-cards area and add 3 to your prestige counter. At most one noble per turn; if two qualify, the player chooses (annotate the choice).\n\nWINNING: the first player to reach 15 prestige triggers the final round — play continues until both players have had the same number of turns, then the most prestige wins. Tie-break: fewer bought cards wins; still tied is a draw.\n\nGM DUTIES (GM-run tables): approve each submitted turn after checking it against the rules above (one action per turn; takes only from what the bank actually holds; payments cover the cost after bonuses, gold wild; the hand limit observed — count the token pieces in the player's pool). Track nothing the table doesn't show — the bank supplies, the pools, the card zones, the prestige counters and the ledger are the whole record. Refill face-up slots and move noble tiles as part of the approved turn when the player's own movements didn't. Pass play with the current_turn marker. When the game ends, annotate the winner and the final prestige scores.",
  "seats": [
@@ -3173,6 +3173,21 @@
      "kind": "zone",
      "label": "Player 1 — bought cards",
      "holds": "card",
+     "sort": [
+      {
+       "key": "bonus.gem",
+       "order": [
+        "emerald",
+        "sapphire",
+        "ruby",
+        "diamond",
+        "onyx"
+       ]
+      },
+      "points",
+      "tier"
+     ],
+     "seat": "P1",
      "at": {
       "x": 0,
       "y": 21,
@@ -3190,6 +3205,7 @@
      "kind": "zone",
      "label": "Player 1 — reserved cards",
      "holds": "card",
+     "seat": "P1",
      "at": {
       "x": 7.75,
       "y": 17.5,
@@ -3206,6 +3222,7 @@
      "id": "p1-gems",
      "kind": "zone",
      "label": "Player 1 — gem pool",
+     "seat": "P1",
      "at": {
       "x": 0,
       "y": 17.5,
@@ -3223,6 +3240,21 @@
      "kind": "zone",
      "label": "Player 2 — bought cards",
      "holds": "card",
+     "sort": [
+      {
+       "key": "bonus.gem",
+       "order": [
+        "emerald",
+        "sapphire",
+        "ruby",
+        "diamond",
+        "onyx"
+       ]
+      },
+      "points",
+      "tier"
+     ],
+     "seat": "P2",
      "at": {
       "x": 0,
       "y": 0,
@@ -3240,6 +3272,7 @@
      "kind": "zone",
      "label": "Player 2 — reserved cards",
      "holds": "card",
+     "seat": "P2",
      "at": {
       "x": 8.5,
       "y": 3.5,
@@ -3256,6 +3289,7 @@
      "id": "p2-gems",
      "kind": "zone",
      "label": "Player 2 — gem pool",
+     "seat": "P2",
      "at": {
       "x": 13.25,
       "y": 3.5,
@@ -3273,7 +3307,8 @@
      "kind": "counter",
      "label": "P1 Prestige",
      "value": 0,
-     "min": 0
+     "min": 0,
+     "seat": "P1"
     }
    }
   },
@@ -3285,7 +3320,8 @@
      "kind": "counter",
      "label": "P2 Prestige",
      "value": 0,
-     "min": 0
+     "min": 0,
+     "seat": "P2"
     }
    }
   },

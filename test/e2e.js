@@ -990,6 +990,20 @@ try {
     spc['p1-cards'].holds === 'card' && spc['p2-reserved'].holds === 'card',
     'splendor card zones designate themselves with holds: "card" (config data)');
   {
+    // Zone sort order is config data too: the bought-cards zones declare
+    // theirs (bonus colour in the declared order, then points, then
+    // tier); reserved zones and pools declare none.
+    const boughtSort = [
+      { key: 'bonus.gem', order: ['emerald', 'sapphire', 'ruby', 'diamond', 'onyx'] },
+      'points', 'tier',
+    ];
+    assert(canon(spc['p1-cards'].sort) === canon(boughtSort) &&
+      canon(spc['p2-cards'].sort) === canon(boughtSort) &&
+      !('sort' in spc['p1-reserved']) && !('sort' in spc['p2-reserved']) &&
+      !('sort' in spc['p1-gems']) && !('sort' in spc['nobles']),
+      'splendor bought-cards zones declare their sort order; reserved/pool/noble zones declare none');
+  }
+  {
     const placed = Object.values(spc).filter((c) => c.at);
     const overlap = (a, b) =>
       a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -1099,6 +1113,23 @@ try {
   assert(nnc['p1-hand'].private === 'P1' && nnc['p2-hand'].private === 'P2' &&
     nnc['p3-hand'].private === 'P3' && !('at' in nnc['p1-hand']) && !('at' in nnc['p2-hand']),
     'ninety-nine hands declare their owning seats (private areas) and sit off the board');
+  {
+    // Zone sort order (display-only config data): every hand declares
+    // suit-then-rank; bid, won-tricks and trick zones declare none. The
+    // dummy game's hands — the dummy's public one included — declare it
+    // too.
+    const handSort = ['suitOrder', 'rankOrder'];
+    assert(canon(nnc['p1-hand'].sort) === canon(handSort) &&
+      canon(nnc['p2-hand'].sort) === canon(handSort) &&
+      canon(nnc['p3-hand'].sort) === canon(handSort) &&
+      !('sort' in nnc['p1-bid']) && !('sort' in nnc['p1-won']) && !('sort' in nnc['trick']),
+      'ninety-nine hands declare sort by suit then rank; bid/won/trick zones declare none');
+    const ndc = Object.fromEntries(ndState.components.map((c) => [c.id, c]));
+    assert(canon(ndc['p1-hand'].sort) === canon(handSort) &&
+      canon(ndc['dummy-hand'].sort) === canon(handSort) &&
+      !('sort' in ndc['dummy-bid']) && !('sort' in ndc['dummy-won']),
+      'the dummy game\'s hands (dummy included) declare the same sort; its bid/won zones declare none');
+  }
   const handOf = (st, zone) => Object.values(st.pieces).filter((p) => p.location.component === zone);
   await send(nn, 'seat_claimed', 'Tyler', { seat: 'P1', username: 'Tyler' });
   await send(nn, 'seat_claimed', 'Janelle', { seat: 'P2', username: 'Janelle' });
@@ -1108,6 +1139,14 @@ try {
   const tyHand = handOf(asTyler, 'p1-hand');
   assert(tyHand.length === 12 && tyHand.every((p) => typeof p.rank === 'string' && !p.hidden),
     'the owner reads their own private hand in full');
+  {
+    // The dealt cards carry the deck's declared order indices — the
+    // data the hand zones' sort declarations read.
+    const suitOrder = { clubs: 0, hearts: 1, spades: 2, diamonds: 3 };
+    const rankOrder = (r) => ({ A: 14, K: 13, Q: 12, J: 11 }[r] ?? parseInt(r, 10));
+    assert(tyHand.every((p) => p.suitOrder === suitOrder[p.suit] && p.rankOrder === rankOrder(p.rank)),
+      'dealt cards carry the deck\'s declared suitOrder/rankOrder indices');
+  }
   assert(tyHand.every((p) => ['A', 'K', 'Q', 'J', '10', '9', '8', '7', '6'].includes(p.rank) &&
     ((p.suit === 'hearts' || p.suit === 'diamonds') === (p.color === '#c0272d'))),
     'the owner\'s cards are real pack cards declaring their suit colours');
@@ -1318,6 +1357,104 @@ try {
   // Freedom of play is untouched: having "ended", Tyler can still move.
   r = await send(te, 'piece_spawned', 'Tyler', { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } });
   assert(r.status === 200, 'after ending his turn, Tyler can still move — the signal is not a gate');
+
+  // === Directory pendingCount ===================================================
+  // The tables directory (GET /api/tables) reports how many submitted
+  // turns are waiting on the GM. That count is the table's ACTUAL
+  // pending total — not the length of the summary's pending list,
+  // which is filtered to what the reader may see (an anonymous reader
+  // sees no pending entries at all, and a player only their own).
+  // Regression test for the live 15 Dec 2026 bug: t-e430e4a2's
+  // directory row said 0 while a submitted turn awaited the GM, and
+  // the hamburger menu's "waiting on the GM" note read the same 0.
+  {
+    const dirRow = async (id, as) => {
+      const d = (await req('GET', `/api/tables${as ? `?as=${encodeURIComponent(as)}` : ''}`)).data;
+      return (d.tables || []).find((t) => t.tableId === id);
+    };
+    r = await req('POST', '/api/tables', { setupId: 'tic-tac-toe', gm: true, gmUsername: 'mabel', brief: BRIEF });
+    assert(r.status === 201, 'directory-check GM table created');
+    const td = r.data.tableId;
+    await send(td, 'seat_claimed', 'pete', { seat: 'X', username: 'pete' });
+    await send(td, 'marker_set', 'mabel', { key: 'current_turn', value: 'pete' });
+    let row = await dirRow(td);
+    assert(row && row.pendingCount === 0, 'directory: a fresh GM table shows pendingCount 0');
+    r = await submitTurn(td, 'pete', [{ type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } } }]);
+    assert(r.status === 200 && !!r.data.pendingId, 'pete submits a turn via the batch path');
+    const pdId = r.data.pendingId;
+    row = await dirRow(td);
+    assert(row && row.pendingCount === 1,
+      'directory: an anonymous read shows pendingCount 1 while the turn waits on the GM');
+    row = await dirRow(td, 'mabel');
+    assert(row && row.pendingCount === 1, 'directory: the GM\'s read also shows 1');
+    await send(td, 'seat_claimed', 'quinn', { seat: 'O', username: 'quinn' });
+    row = await dirRow(td, 'quinn');
+    assert(row && row.pendingCount === 1,
+      'directory: another player — who cannot see the pending entry itself — still counts it');
+    r = await req('POST', `/api/tables/${td}/reject-turn`, { actor: 'mabel', pendingId: pdId, text: 'GM: not this time.' });
+    assert(r.status === 200, 'the GM rejects the turn');
+    row = await dirRow(td);
+    assert(row && row.pendingCount === 0, 'directory: after rejection the count returns to 0');
+    r = await submitTurn(td, 'pete', [{ type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 1 } } }]);
+    assert(r.status === 200 && !!r.data.pendingId, 'pete submits again');
+    const pd2 = r.data.pendingId;
+    row = await dirRow(td);
+    assert(row && row.pendingCount === 1, 'directory: the fresh submission shows 1 again');
+    r = await req('POST', `/api/tables/${td}/approve-turn`, { actor: 'mabel', pendingId: pd2 });
+    assert(r.status === 200, 'the GM approves the turn');
+    row = await dirRow(td);
+    assert(row && row.pendingCount === 0, 'directory: after approval the count returns to 0');
+    const dState = await getState(td);
+    assert(dState.pendingCount === 0 && dState.pending.length === 0,
+      'the state summary itself carries the viewer-independent pendingCount beside the filtered list');
+  }
+
+  // === Seat-name labels =======================================================
+  // A component may declare the seat it belongs to (`seat: '<seatId>'` —
+  // config data; a private area's `private` names its seat the same
+  // way). While the seat is claimed, NEW server-generated action text
+  // naming the component uses the claiming username; the stored label
+  // never changes and entries written before the claim keep their words.
+  {
+    const sc = Object.fromEntries(spState.components.map((c) => [c.id, c]));
+    assert(sc['p1-gems'].seat === 'P1' && sc['p1-cards'].seat === 'P1' && sc['p1-reserved'].seat === 'P1' &&
+      sc['p2-gems'].seat === 'P2' && sc['p1-prestige'].seat === 'P1' && sc['p2-prestige'].seat === 'P2' &&
+      !('seat' in sc['nobles']) && !('seat' in sc['gem-emerald']),
+      'splendor: each player\'s pool, bought and reserved zones and prestige counter declare their seat');
+    assert(nnc['p1-hand'].seat === 'P1' && nnc['p1-bid'].seat === 'P1' && nnc['p1-won'].seat === 'P1' &&
+      nnc['p1-score'].seat === 'P1' && nnc['p3-score'].seat === 'P3' && !('seat' in nnc['trick']),
+      'ninety-nine: hands, bid zones, won-tricks zones and score counters declare their seats');
+    const ndc2 = Object.fromEntries(ndState.components.map((c) => [c.id, c]));
+    assert(ndc2['p1-hand'].seat === 'P1' && ndc2['p2-score'].seat === 'P2' &&
+      !('seat' in ndc2['dummy-hand']) && !('seat' in ndc2['dummy-bid']) && !('seat' in ndc2['dummy-score']),
+      'ninety-nine dummy: the live players\' components declare seats; the dummy\'s declare none');
+
+    // Action text: generic before the claim, the player's name after.
+    r = await req('POST', '/api/tables', { setupId: 'splendor' });
+    const sl = r.data.tableId;
+    const actionTexts = async () => {
+      const entries = await getLedger(sl);
+      return entries.flatMap((e) => e.actions.map((a) => a.text || ''));
+    };
+    await send(sl, 'piece_spawned', 'alice', { fromSupply: 'gem-emerald', to: { component: 'p1-gems' } });
+    let texts = await actionTexts();
+    assert(texts.some((t) => t.includes('Player 1 — gem pool')) && !texts.some((t) => t.includes('Janelle — gem pool')),
+      'before any claim, action text uses the generic seat label ("Player 1 — gem pool")');
+    await send(sl, 'seat_claimed', 'Janelle', { seat: 'P1', username: 'Janelle' });
+    await send(sl, 'piece_spawned', 'Janelle', { fromSupply: 'gem-ruby', to: { component: 'p1-gems' } });
+    await send(sl, 'counter_changed', 'Janelle', { counterId: 'p1-prestige', delta: 3 });
+    texts = await actionTexts();
+    assert(texts.some((t) => t.includes('Janelle — gem pool')),
+      'after the claim, new action text names the player ("Janelle — gem pool")');
+    assert(texts.some((t) => t.includes('"Janelle Prestige"')),
+      'counter text names the player too ("Janelle Prestige")');
+    assert(texts.some((t) => t.includes('Player 1 — gem pool')),
+      'the entry written before the claim keeps its original generic wording — history is not rewritten');
+    const slState = await getState(sl);
+    const slPool = slState.components.find((c) => c.id === 'p1-gems');
+    assert(slPool.label === 'Player 1 — gem pool' && slPool.seat === 'P1',
+      'the stored component label itself never changes — substitution happens where text is generated');
+  }
 
   // === Board canvas (generic board surface + placement data) ==================
   // A board is a component like any other. Placement (`at`) is config data

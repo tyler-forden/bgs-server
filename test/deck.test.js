@@ -8,7 +8,7 @@
 //
 // Run:  node test/deck.test.js
 
-import { classicDeck, pack36, CARD_BACK, SUITS, RANKS, NINETYNINE_RANKS } from '../setups/deck.mjs';
+import { classicDeck, pack36, CARD_BACK, SUITS, RANKS, NINETYNINE_RANKS, RANK_ORDER } from '../setups/deck.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -55,6 +55,24 @@ assert(pack.every((c) => NINETYNINE_RANKS.includes(c.rank)) &&
 
 assert(CARD_BACK.kind === 'card-back' && CARD_BACK.image === '/assets/cards/card-back.svg',
   'the deck\'s display prototype is the generic card back asset');
+
+// Canonical order indices: every prototype declares where its suit and
+// rank sit when a zone sorts by them (the data a hand zone's
+// `sort: ['suitOrder', 'rankOrder']` reads).
+assert(SUITS.every((s) => typeof s.order === 'number') &&
+  Object.fromEntries(SUITS.map((s) => [s.id, s.order])).clubs === 0 &&
+  Object.fromEntries(SUITS.map((s) => [s.id, s.order])).hearts === 1 &&
+  Object.fromEntries(SUITS.map((s) => [s.id, s.order])).spades === 2 &&
+  Object.fromEntries(SUITS.map((s) => [s.id, s.order])).diamonds === 3,
+  'the suits declare a canonical order (clubs, hearts, spades, diamonds — the Ninety-nine suit code, high first)');
+assert(deck.every((c) => c.suitOrder === SUITS.find((s) => s.id === c.suit).order &&
+  c.rankOrder === RANK_ORDER[c.rank]),
+  'every prototype carries its suitOrder and rankOrder from the declared tables');
+assert(RANK_ORDER['6'] === 6 && RANK_ORDER['10'] === 10 && RANK_ORDER.J === 11 &&
+  RANK_ORDER.Q === 12 && RANK_ORDER.K === 13 && RANK_ORDER.A === 14 && RANK_ORDER['2'] === 2,
+  'rank order runs at face value with jack 11, queen 12, king 13, ace 14');
+assert(pack.every((c) => typeof c.suitOrder === 'number' && typeof c.rankOrder === 'number'),
+  'the 36-card pack carries the order indices too (they ride on the prototypes)');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (failures.length) {

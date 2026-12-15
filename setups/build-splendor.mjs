@@ -351,23 +351,38 @@ function build() {
   // token pieces, not cards — no designation; tokens taken into a pool
   // carry no in-zone position and the renderer arranges them in its
   // zone grid.
+  //
+  // The bought-cards zones also declare a sort order (generic config
+  // data, display-only): cards group by bonus colour — the colour order
+  // is the GEMS table's order, declared here as the key's canonical
+  // order — then ascending points, then ascending tier within a colour.
+  // A noble tile carries no bonus, so it settles after the cards.
+  // Reserved cards declare no sort: they keep the order they were taken.
+  const BOUGHT_SORT = [
+    { key: 'bonus.gem', order: ['emerald', 'sapphire', 'ruby', 'diamond', 'onyx'] },
+    'points', 'tier',
+  ];
   add({ id: 'nobles', kind: 'zone', label: 'Nobles', holds: 'card' });
   for (const tier of [3, 2, 1]) {
     for (let slot = 1; slot <= 4; slot++) {
       add({ id: `tier-${tier}-slot-${slot}`, kind: 'zone', label: `Tier ${ROMAN[tier]} — slot ${slot}`, holds: 'card' });
     }
   }
+  // Each player's areas declare the seat they belong to (`seat` —
+  // config data): once that seat is claimed, the labels show the
+  // player's name in place of "Player N" / "PN", on the board and in
+  // the moves list alike.
   for (const p of [1, 2]) {
-    add({ id: `p${p}-cards`, kind: 'zone', label: `Player ${p} — bought cards`, holds: 'card' });
-    add({ id: `p${p}-reserved`, kind: 'zone', label: `Player ${p} — reserved cards`, holds: 'card' });
-    add({ id: `p${p}-gems`, kind: 'zone', label: `Player ${p} — gem pool` });
+    add({ id: `p${p}-cards`, kind: 'zone', label: `Player ${p} — bought cards`, holds: 'card', sort: BOUGHT_SORT, seat: `P${p}` });
+    add({ id: `p${p}-reserved`, kind: 'zone', label: `Player ${p} — reserved cards`, holds: 'card', seat: `P${p}` });
+    add({ id: `p${p}-gems`, kind: 'zone', label: `Player ${p} — gem pool`, seat: `P${p}` });
   }
 
   // Counters — prestige only. Held gems are NOT counters in Splendor:
   // they are token pieces sitting in the player's pool zone, taken from
   // and paid back to the bank supplies (see the brief).
   for (const p of [1, 2]) {
-    add({ id: `p${p}-prestige`, kind: 'counter', label: `P${p} Prestige`, value: 0, min: 0 });
+    add({ id: `p${p}-prestige`, kind: 'counter', label: `P${p} Prestige`, value: 0, min: 0, seat: `P${p}` });
   }
 
   // Deal — four face-up cards per tier, three nobles. The spawn positions
@@ -388,7 +403,7 @@ function build() {
         'Card data: seal256/splendor assets/cards.csv (github.com/seal256/splendor), cross-validated as an identical multiset against andrzejchmura/splendor src/cards.json — 90 cards (40/30/20). Nobles: the NOBLES list in seal256/splendor pysplendor/splendor.py (10 nobles, 3 prestige each).',
       generatedBy: 'setups/build-splendor.mjs — regenerate with: node setups/build-splendor.mjs',
       notes:
-        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the prestige counters deliberately carry no placement (side panel), and held gems are token pieces in the on-board pool zones, not counters.',
+        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the prestige counters deliberately carry no placement (side panel), and held gems are token pieces in the on-board pool zones, not counters. The bought-cards zones declare a display-only sort (bonus colour in GEMS order, then points, then tier); reserved zones declare none. Each player\'s zones and prestige counter declare `seat` (the seat they belong to): once the seat is claimed, labels and action texts show the player\'s name in place of the seat\'s.',
     },
     brief: BRIEF,
     seats: [

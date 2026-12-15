@@ -107,6 +107,8 @@ const {
   pieceEl, supplyPieceEl, supplyRowEl, pieceColor, isCardData, boardComponentEl, placedOnBoard, BOARD_UNIT,
   zoneComponentEl, gridComponentEl, isCardZone, tightCardLayout, CARD_W, CARD_H, CARD_PAD, hasZonePosition,
   dropTargetFor, ghostPieceEl, cardColor, lightTint, isPlayingCardData, zoneTitleText,
+  sortValueAt, compareBySort, sortedPieces,
+  seatOfComponent, componentDisplayLabel, counterRowEl,
 } = await import('../web/render.js');
 
 // --- Image pieces ------------------------------------------------------------
@@ -334,6 +336,111 @@ const poolZoneEl = poolSlot && zoneElOf(poolSlot);
 assert(!!poolZoneEl && !poolZoneEl.classList.contains('zone-tight') &&
   findAll(poolZoneEl, (n) => n.classList.contains('zone-grid')).length === 1,
   'on a board, a gem pool zone arranges its tokens in the grid (not a tight card frame)');
+
+// --- Zone sort order ---------------------------------------------------------
+// A zone may declare `sort` — an ordered list of keys read from each
+// piece's data (plain field paths, dotted paths, or { key, order } when
+// the key's values need a declared canonical order). The arrangement the
+// zone renders — the auto-arrangement grid and the tight-card fan —
+// lines pieces up in that order. Display only: stored state is never
+// touched, positioned pieces are exempt, equal keys are stable, and a
+// zone with no declaration renders exactly as before.
+assert(sortValueAt({ bonus: { gem: 'ruby' } }, 'bonus.gem') === 'ruby' &&
+  sortValueAt({ points: 2 }, 'points') === 2 &&
+  sortValueAt({ bonus: {} }, 'bonus.gem') === undefined &&
+  sortValueAt({}, 'bonus.gem') === undefined,
+  'sort keys read plain and dotted field paths from piece data');
+const colourSpec = [{ key: 'bonus.gem', order: ['emerald', 'sapphire', 'ruby'] }, 'points', 'tier'];
+const mkCard = (id, gem, points, tier) => ({
+  id, kind: 'card', label: id, tier, points,
+  bonus: { gem, color: '#000000', image: '' },
+  cost: [], location: { component: 'bought' },
+});
+{
+  const pile = [
+    mkCard('k1', 'ruby', 2, 2), mkCard('k2', 'emerald', 3, 3), mkCard('k3', 'ruby', 1, 1),
+    mkCard('k4', 'sapphire', 0, 1), mkCard('k5', 'emerald', 3, 2), mkCard('k6', 'emerald', 3, 3),
+  ];
+  const sorted = sortedPieces(pile, colourSpec);
+  assert(sorted.map((p) => p.id).join(',') === 'k5,k2,k6,k4,k3,k1',
+    'sortedPieces orders by the declared colour order, then points, then tier');
+  assert(pile.map((p) => p.id).join(',') === 'k1,k2,k3,k4,k5,k6',
+    'sortedPieces returns a new array — the stored order is never mutated');
+  assert(sortedPieces(pile, null).map((p) => p.id).join(',') === 'k1,k2,k3,k4,k5,k6' &&
+    sortedPieces(pile, []).map((p) => p.id).join(',') === 'k1,k2,k3,k4,k5,k6',
+    'with no sort declaration the given order comes back unchanged');
+}
+{
+  // Stability: pieces equal on every key keep their arrival order.
+  const tied = [mkCard('t1', 'ruby', 2, 2), mkCard('t2', 'ruby', 2, 2), mkCard('t3', 'ruby', 2, 2)];
+  assert(sortedPieces(tied, colourSpec).map((p) => p.id).join(',') === 't1,t2,t3',
+    'pieces equal on every sort key keep their arrival order (stable)');
+  // A piece missing a key settles after pieces that carry it (a noble
+  // tile among bought cards: no bonus at all).
+  const noble = { id: 'n1', kind: 'noble', label: 'Noble 1', points: 3, cost: [], location: { component: 'bought' } };
+  assert(sortedPieces([noble, mkCard('c1', 'onyx', 0, 1)], colourSpec).map((p) => p.id).join(',') === 'c1,n1',
+    'a piece missing the sort key settles after pieces that carry it');
+  // A value missing from a declared order list settles after listed ones.
+  assert(compareBySort(mkCard('u1', 'gold', 0, 1), mkCard('u2', 'ruby', 5, 3), colourSpec) > 0,
+    'a value absent from the declared order list sorts after listed values');
+  // Numeric keys compare numerically, not lexically.
+  assert(compareBySort({ points: 10 }, { points: 9 }, ['points']) > 0,
+    'numeric sort keys compare numerically (10 after 9)');
+}
+// Grid application: unpositioned pieces in a sorted zone line up in the
+// declared order; a positioned piece keeps its spot outside the grid.
+{
+  const sortZone = {
+    kind: 'zone', id: 'sz', label: 'Sorted zone',
+    sort: [{ key: 'grp', order: ['a', 'b'] }, 'n'],
+  };
+  const tok = (id, data) => ({ id, kind: 'token', label: id, color: '#123456', ...data, location: { component: 'sz' } });
+  const szPieces = [
+    tok('s1', { grp: 'b', n: 2 }), tok('s2', { grp: 'a', n: 5 }), tok('s3', { grp: 'b', n: 1 }),
+    tok('s4', {}), tok('s5', { grp: 'a', n: 5 }),
+    { ...tok('s6', { grp: 'a', n: 0 }), location: { component: 'sz', x: 0.5, y: 0.4 } },
+  ];
+  const szEl = zoneElOf(zoneComponentEl(sortZone, viewWith({ sz: szPieces })));
+  const szGrid = findAll(szEl, (n) => n.classList.contains('zone-grid'))[0];
+  const gridTitles = szGrid ? findAll(szGrid, (n) => n.classList.contains('piece')).map((el) => el.title) : [];
+  assert(gridTitles.join(',') === 's2,s5,s3,s1,s4',
+    'the grid arranges a sorted zone\'s pieces in the declared order (ties stable, missing key last)');
+  const szDirect = szEl.children.filter((n) => n.classList && n.classList.contains('piece'));
+  assert(szDirect.length === 1 && szDirect[0].title === 's6' && szDirect[0].style.left === '50%',
+    'a piece with an explicit in-zone position is exempt from sorting and keeps its spot');
+}
+// Fan application: a sorted card zone on a board fans its cards in the
+// declared order — and a card that lands later takes its sorted place,
+// because every render sorts from state.
+{
+  const pc = (id, rank, suit, suitOrder, rankOrder) => ({
+    id, kind: 'playing-card', label: `${rank}${suit}`, rank,
+    suit: { 0: 'clubs', 1: 'hearts', 2: 'spades', 3: 'diamonds' }[suitOrder],
+    suitGlyph: suit, color: '#23232a', suitOrder, rankOrder,
+    location: { component: 'hand-z' },
+  });
+  const handZone = {
+    kind: 'zone', id: 'hand-z', label: 'Hand', holds: 'card',
+    sort: ['suitOrder', 'rankOrder'], at: { x: 0, y: 0, w: 13, h: 3.5 },
+  };
+  const handBoard = { kind: 'board', id: 'hb', label: 'Hand board', width: 16, height: 8 };
+  const dealt = [pc('h1', '9', '♠', 2, 9), pc('h2', '6', '♣', 0, 6), pc('h3', 'A', '♣', 0, 14), pc('h4', '8', '♥', 1, 8)];
+  const renderHand = (cards) => {
+    const el = boardComponentEl(handBoard, [handBoard, handZone], viewWith({ 'hand-z': cards }));
+    const slot = findAll(el, (n) => n.classList.contains('board-slot'))
+      .find((s) => s.dataset.componentId === 'hand-z');
+    return findAll(zoneElOf(slot), (n) => n.classList.contains('piece'));
+  };
+  const fan1 = renderHand(dealt);
+  assert(fan1.map((el) => el.title).join(',') === 'h2,h3,h4,h1',
+    'the tight-card fan lays a sorted zone\'s cards out by suit, then ascending rank');
+  const lefts = fan1.map((el) => parseFloat(el.style.left));
+  assert(lefts.every((v, i) => i === 0 || v > lefts[i - 1]),
+    'the fanned cards\' positions follow the sorted order left to right');
+  const fan2 = renderHand([...dealt, pc('h5', '7', '♥', 1, 7)]);
+  assert(fan2.map((el) => el.title).join(',') === 'h2,h3,h5,h4,h1',
+    'a card landing in a sorted zone takes its sorted place in the fan');
+}
 
 // --- Tap-to-drop routing -------------------------------------------------------
 // With tap-to-pick-up / tap-to-drop, a tap aimed at a drop zone usually
@@ -596,6 +703,62 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
   function aceStubFree() {
     return { id: 'v1', kind: 'playing-card', label: 'A♠', rank: 'A', location: { component: 'p1-hand' } };
   }
+}
+
+// --- Seat-name labels ---------------------------------------------------------
+// A component may declare the seat it belongs to (`seat`, or `private`
+// for a private player area — the same declaration). While the seat is
+// claimed, the component's label displays the claiming username where
+// the seat's own name stood; unclaimed seats and seatless components
+// keep the configured label. The substitution is display-time only.
+{
+  const seats = [
+    { id: 'P1', label: 'Player 1', username: 'Janelle' },
+    { id: 'P2', label: 'Player 2', username: null },
+  ];
+  const pool = { id: 'p1-gems', kind: 'zone', label: 'Player 1 — gem pool', seat: 'P1' };
+  assert(seatOfComponent(pool) === 'P1' && seatOfComponent({ private: 'P2' }) === 'P2' &&
+    seatOfComponent({ label: 'Nobles' }) === null,
+    'a component\'s owning seat comes from `seat`, or from `private` for a private area');
+  assert(componentDisplayLabel(pool, seats) === 'Janelle — gem pool',
+    'a claimed seat\'s zone label shows the player\'s name in place of "Player 1"');
+  assert(componentDisplayLabel({ ...pool, id: 'p2-gems', label: 'Player 2 — gem pool', seat: 'P2' }, seats) ===
+    'Player 2 — gem pool',
+    'an unclaimed seat keeps its generic "Player N" label');
+  assert(componentDisplayLabel({ id: 'p1-prestige', kind: 'counter', label: 'P1 Prestige', seat: 'P1' }, seats) ===
+    'Janelle Prestige',
+    'a label naming the seat by id ("P1 Prestige") shows the name too ("Janelle Prestige")');
+  assert(componentDisplayLabel({ id: 'p1-hand', kind: 'zone', label: 'Player 1 — hand', private: 'P1' }, seats) ===
+    'Janelle — hand',
+    'a private area\'s `private` declaration drives the same substitution');
+  assert(componentDisplayLabel(pool, null) === 'Player 1 — gem pool' &&
+    componentDisplayLabel(pool, { P1: { label: 'Player 1', username: 'Janelle' } }) === 'Janelle — gem pool',
+    'no seats (or a seatId-keyed map) — the map form substitutes, the missing form keeps the label');
+  assert(componentDisplayLabel({ id: 'nobles', kind: 'zone', label: 'Nobles' }, seats) === 'Nobles',
+    'a component with no seat keeps its label whatever the seats say');
+
+  // Through the builders: a zone title and a counter row, claimed and not.
+  const emptyView = { piecesAt: () => [], ghostsAt: () => [], removedAt: () => [] };
+  const claimedTitle = findAll(
+    zoneComponentEl(pool, { ...emptyView, seats }),
+    (n) => n.classList.contains('component-title'))[0];
+  assert(claimedTitle.textContent === 'Janelle — gem pool',
+    'a rendered zone title carries the claiming player\'s name');
+  const unclaimedTitle = findAll(
+    zoneComponentEl({ ...pool, id: 'p2-gems', label: 'Player 2 — gem pool', seat: 'P2' }, { ...emptyView, seats }),
+    (n) => n.classList.contains('component-title'))[0];
+  assert(unclaimedTitle.textContent === 'Player 2 — gem pool',
+    'a rendered zone title for an unclaimed seat stays generic');
+  const stub = { id: 'h9', kind: 'playing-card', label: 'Face-down card', hidden: true, fromSupply: 'deck', location: { component: 'p1-hand' } };
+  assert(zoneTitleText({ id: 'p1-hand', label: 'Player 1 — hand', private: 'P1' }, [stub, stub], seats) ===
+    'Janelle — hand (2 cards)',
+    'the hidden-count title substitutes the name AND keeps the count');
+  const counterEl = counterRowEl({ id: 'p1-prestige', kind: 'counter', label: 'P1 Prestige', value: 3, seat: 'P1' }, {}, seats);
+  assert(counterEl.children[0].textContent === 'Janelle Prestige',
+    'a rendered counter row shows the claiming player\'s name');
+  const counterBare = counterRowEl({ id: 'p1-prestige', kind: 'counter', label: 'P1 Prestige', value: 3, seat: 'P1' }, {});
+  assert(counterBare.children[0].textContent === 'P1 Prestige',
+    'a counter row without seats keeps the configured label');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

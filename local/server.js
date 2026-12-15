@@ -173,7 +173,11 @@ const server = http.createServer(async (req, res) => {
           players: s.seats.filter((x) => x.username).map((x) => x.username),
           currentTurn: s.markers.current_turn ?? null,
           openEntry: s.ledger.openEntry,
-          pendingCount: s.pending.length,
+          // The summary's viewer-independent count of turns awaiting
+          // the GM — NOT s.pending.length: that list is filtered to
+          // what THIS reader may see, so it read 0 for everyone but
+          // the GM while a turn genuinely waited.
+          pendingCount: s.pendingCount,
           lastActivityAt: s.lastActivityAt,
         };
       });

@@ -935,3 +935,237 @@ the phase-3 known limitation for hands.
   tables keep their snapshotted public-hand configs). Fresh open
   tables on the private-hands configs: **t-8c959f94** (3-player) and
   **t-994f7653** (2-player + dummy).
+
+## Zone sort order — 15 Dec 2026
+
+Tyler: for game setups, zones for cards can be given a sort order —
+Splendor bought cards by colour, Ninety-nine hands by suit then rank.
+Manual rearranging is explicitly NOT in scope (parked).
+
+- **Designation (generic config data):** a zone may declare
+  `sort: [keySpec, ...]` — an ordered list of keys read from each
+  piece's own data. A keySpec is a field path ('points', 'bonus.gem',
+  'suitOrder'; dotted paths read nested data) whose values compare
+  naturally (numbers numerically, strings lexically), or
+  `{ key, order: [...] }` declaring the canonical order of that key's
+  values. Where a canonical order is numeric it can ride on the piece
+  instead: the classic deck's prototypes (`setups/deck.mjs`) now
+  declare `suitOrder` (clubs 0, hearts 1, spades 2, diamonds 3 — the
+  Ninety-nine suit code, high first) and `rankOrder` (face value,
+  J/Q/K/A = 11/12/13/14) alongside rank/suit/glyph/colour.
+- **Application (`web/render.js` only):** `sortedPieces` /
+  `compareBySort` are the whole mechanism — no engine, server or state
+  change; sorting never rewrites stored state and never generates a
+  movement. It applies in the two places a zone arranges pieces: the
+  auto-arrangement grid (unpositioned pieces only — a piece with an
+  explicit in-zone position is exempt, as it is from auto-arrangement)
+  and the tight-card fan (which already re-lays every card by index).
+  Pieces missing a key settle after pieces that carry it; a value
+  absent from a declared order list settles after listed values; equal
+  keys keep arrival order (stable). Ghosts keep their existing
+  placement (they extend the fan / follow the grid as before). A piece
+  landing in a sorted zone takes its sorted place on the next render,
+  because every render sorts from state.
+- **Bundled configs (regenerated):** Splendor bought-cards zones
+  (`p1-cards`, `p2-cards`) declare
+  `[{ key: 'bonus.gem', order: ['emerald','sapphire','ruby','diamond','onyx'] }, 'points', 'tier']`
+  — colour in GEMS-table order, then ascending points, then ascending
+  tier; a noble tile (no bonus) settles after the cards. Reserved
+  zones, pools and the nobles row declare none. Ninety-nine (both
+  setups): every hand zone — the dummy's public hand included —
+  declares `sort: ['suitOrder', 'rankOrder']`; bid and won-tricks
+  zones declare none and keep play order. Splendor card data is
+  byte-identical; the Ninety-nine diff is exactly the two new fields
+  on the 36 deck prototypes plus the hand declarations and notes.
+- **Gallery:** the Splendor fixture zones mirror the declaration and
+  the late-game state shows both bought rows grouped by colour (noble
+  last); the Ninety-nine fixture cards carry the order indices, its
+  hand zones declare the sort, and the mid-game state shows a
+  scrambled hand rendered grouped by suit, ascending rank. Section
+  notes updated to say so.
+- **Tests:** e2e PASS on Node AND wrangler (325 assertions; +4 —
+  both configs' declarations, bid/won/trick unsorted, dealt cards
+  carrying the order indices); render 96 (83 + 13 sort: comparator,
+  dotted paths, order lists, stability, missing-key-last, grid
+  application + positioned exemption, fan application + a late-landing
+  card taking its sorted place); gallery 25 (22 + 3 rendered-order
+  pins); deck 15 (11 + 4 order tables); optimistic, polling, ghost,
+  boardview (13), url-params all PASS.
+- **Deploy:** manifest regenerated (29 assets), script-only deploy,
+  deployment `2786ff0ca2ad4d59a28608c521307ba1`. Live-verified:
+  GET / 200, GET /?table=t-771d4bc8 200, GET /gallery.html 200;
+  served /render.js carries sortedPieces/compareBySort, /gallery.js
+  the declarations. Scratch tables prove the read path: t-6d160425
+  (Splendor — bought zones carry the spec, reserved none) and
+  t-fe4c0b90 (Ninety-nine — hand sort declared, bid/won none; after
+  claiming P1 as Tyler, all 12 dealt cards carry suitOrder/rankOrder
+  and sort into suit groups, ascending rank). Existing tables keep
+  their snapshotted configs — the declarations arrive with NEW
+  tables; t-771d4bc8 and t-a5a8dc9e read back byte-identical to their
+  pre-deploy snapshots.
+
+## Seat-name labels — 15 Dec 2026
+
+Board labels read "Player 1 — gem pool" even after Janelle sat down.
+Now a claimed seat renames its areas: "Janelle — gem pool".
+
+- **Designation (generic config data):** a component may declare the
+  seat it belongs to — `seat: '<seatId>'`. A private player area's
+  existing `private: '<seatId>'` names its owning seat in exactly the
+  same way, so it implies the same ownership (`seatOfComponent` in
+  `shared/engine.js` and `web/render.js` reads `seat` first, then
+  `private`). The declaration is data; no game logic reads it.
+- **Substitution (display-time, two homes):** while the owning seat
+  is claimed, the claiming username stands in for the seat wherever
+  the component's label is shown — the seat's label ("Player 1") is
+  replaced inside the component label, or, for labels naming the seat
+  by id ("P1 Prestige", "P1 Score"), the seat id as a whole word.
+  (1) The renderer (`web/render.js`'s `componentDisplayLabel`) applies
+  it to zone titles on and off the board and to counter rows, from
+  the seats state on every render — a mid-game claim renames on the
+  next render; unclaimed seats keep "Player N". (2) The engine
+  (`shared/engine.js`'s `displayComponentLabel`) applies it when
+  GENERATING action text (spawns, moves, removals, counter changes,
+  component adds), so new ledger entries name the player; the stored
+  component label never changes and historical entries keep the words
+  they were written with.
+- **Bundled configs (regenerated):** Splendor — each player's gem
+  pool, bought-cards and reserved zones and prestige counter declare
+  their seat. Ninety-nine (both setups) — each live player's hand,
+  bid zone, won-tricks zone and score counter declare their seat (the
+  hands already carried `private`); the dummy's components declare
+  none and keep the Dummy name. Regeneration diffs verified: the
+  events are identical apart from the new `seat` fields and notes.
+- **Existing tables:** benefit only where the table's snapshot
+  carries a declaration. The Ninety-nine tables from the
+  private-hands deploy (t-8c959f94, t-994f7653) carry `private` on
+  their hand zones, so their hand labels substitute as soon as a seat
+  is claimed (their bid/won/score components predate the declaration
+  and stay generic). Splendor tables (incl. t-a5a8dc9e) and
+  tic-tac-toe (t-771d4bc8) carry no declarations — unchanged; the
+  full naming arrives with NEW tables.
+- **Tests:** e2e 333 assertions (325 + 8: both configs' declarations,
+  dummy exclusion, generic text before a claim, named text after,
+  counter naming, history not rewritten, stored label unchanged) PASS
+  on Node AND wrangler dev; render 108 (96 + 12: seatOfComponent,
+  claimed/unclaimed substitution, id-form labels, private-area form,
+  map-form seats, rendered zone titles, hidden-count title, counter
+  rows); gallery 25 (the private-hand pair now passes its summaries'
+  seats, so the owner's section titles itself "Tyler — hand");
+  deck 15, optimistic 44, polling 28, ghost 15, boardview 13,
+  url-params 11 — all green.
+- **Deploy:** manifest regenerated by `worker/build-web-assets.mjs`
+  (29 assets), script-only deploy via `deploy-bgs.py`, deployment
+  `9dd80e14d91b4887b030829fe72dfa4b`. Live-verified (browser-UA
+  fetches): GET / → 200 app HTML; GET /?table=t-771d4bc8 → 200 app
+  HTML; served /render.js carries componentDisplayLabel. Scratch
+  table t-4ab95602 proves the live read/write path: a spawn into the
+  P1 pool before any claim logged "alice spawned Emerald → Player 1
+  — gem pool"; after Janelle claimed P1, "Janelle spawned Ruby →
+  Janelle — gem pool"; the setup entry still reads "Player 1 — gem
+  pool". No existing table's state was touched.
+
+## Turn playback animation — 15 Dec 2026
+
+When someone else's turn lands, the board no longer snaps: it plays
+the turn back — pieces travel, spawns fade in, removals fade out,
+counters tick.
+
+- **Mechanism (`web/playback.js`, pure; `web/app.js` drives the DOM):**
+  when a poll delivers NEW ledger entries, `planPlayback` picks the
+  ones that play: completed (closed) entries, not admin, authored by
+  someone other than the viewer, with at least one visual action
+  (spawn / move / remove / counter change), arriving after page load
+  — the client baselines the highest entry seq at first load and
+  everything at or below it is history, never played — and not
+  already played this session. A runner then folds the entry's
+  actions in recorded order from its `prevState` snapshot through
+  the shared client engine fold (`applyToSummary` over
+  `web/engine.js`), rendering each intermediate summary through the
+  ordinary render path (`effectiveSummary` serves the folded summary
+  below the draft override). Each plan starts from its own prevState,
+  so the viewer's own entry between two played turns is stepped over
+  cleanly. A spawn folded from a redacted historical payload can
+  carry stub piece data; `overlaySummaryPieces` lends it the adopted
+  final state's data for that piece id (piece data never changes
+  after spawn — only location moves), while pieces the final state
+  itself holds face-down stay stubs.
+- **Animation (app.js + render.js hooks + style.css):** moved pieces
+  FLIP via screen-space `getBoundingClientRect` deltas converted
+  back through the board surface's own scale, so zoom/pan is
+  respected by construction; spawns fade/scale in (`.pb-spawn`);
+  removals fade out as a fixed-position clone at the piece's last
+  rect; counter changes tick the row's value from the engine's
+  before-value to its after-value. render.js pieces and counter rows
+  carry `data-piece-id` / `data-counter-id` for lookup. Timing:
+  ~420ms per visual action, compressed for long turns so a whole
+  entry stays under ~4.2s, floor 120ms.
+- **Safety:** playback cancels and snaps to the adopted summary if
+  the viewer acts (act/routeAction), if a poll delivers a newer
+  state mid-playback (the fresh arrivals are marked seen — the snap
+  already shows them), if history is rewritten (undo / forced
+  resync re-baselines), or if a fold stops applying (runner reports
+  `broken`). It never starts while the viewer holds a local draft
+  with actions — the poll's render snaps under the draft and the
+  turns are marked seen so they never replay stale. The viewer's
+  own entries and page-load history never play.
+- **Tests:** new `test/playback.test.js` — 25 assertions (step
+  timing/compression/floor; visual-action set; planning exclusions:
+  no-baseline, pre-load history, own, admin, open, no-visual,
+  already-played; plan ordering; counterValue; the stub overlay;
+  the runner over REAL engine entries — begin/step order, counter
+  from→to, stepping over the viewer's own entry via prevState,
+  exhaustion, cancel, broken-fold). Full suites green: e2e 333 PASS
+  on Node AND wrangler dev; render 108, gallery 25, deck 15,
+  optimistic 44, polling 28, ghost 15, boardview 13, url-params 11.
+- **Deploy:** manifest regenerated by `worker/build-web-assets.mjs`
+  (30 assets — the new `/playback.js`), script-only deploy via
+  `deploy-bgs.py`, deployment `093d76a0ff254ca388066f20f6f8e6c1`.
+  Live-verified (browser-UA fetches): GET / → 200 app HTML;
+  GET /?table=t-771d4bc8 → 200 app HTML; served /playback.js carries
+  planPlayback, /app.js carries maybeStartPlayback, /style.css
+  carries the pb-spawn rules. No table state touched (the animation
+  is entirely client-side; proofs were the synthetic-arrival tests).
+
+## Directory pendingCount fix — 15 Dec 2026
+
+Bug found live: the tables directory (GET /api/tables) reported
+pendingCount 0 for t-e430e4a2 while a submitted turn (pending-5) was
+genuinely waiting for the GM — and the hamburger menu's "waiting on
+the GM" note read the same count, so players were misled too.
+
+- **Root cause:** both directory handlers (worker + local) derived
+  the row's count from `summarize().pending.length` — but the
+  summary's pending LIST is filtered per viewer by design
+  (`visiblePending`: anonymous readers see none, a player only their
+  own, only the GM sees all). An anonymous or player directory read
+  therefore counted 0 no matter what was actually waiting.
+- **Fix (engine, one home):** `summarize()` now also carries
+  `pendingCount` — `pendingTurnCount(runtime)`, a viewer-independent
+  count of the entries actually awaiting a ruling (status 'pending'
+  and closed, the same predicate the submission gates use; rejected
+  turns and still-open drafts do not count). Both directory handlers
+  read `s.pendingCount`. The response shape is unchanged, the
+  filtered pending LIST is untouched (no leak of other players'
+  turns — a bare count only), and every state read gains the same
+  field additively.
+- **Tests:** e2e +13 assertions (346 total): a GM table's directory
+  row reads 0 fresh, 1 after a batch-path submission — anonymously,
+  as the GM, and as another player who cannot see the entry itself —
+  back to 0 after rejection, 1 again on a fresh submission, 0 after
+  approval; the state summary carries the field beside the filtered
+  list. PASS on Node AND wrangler dev; render 108, gallery 25,
+  deck 15, optimistic 44, polling 28, ghost 15, boardview 13,
+  url-params 11, playback 25 — all green.
+- **Deploy:** manifest regenerated (30 assets), script-only deploy
+  via `deploy-bgs.py`, deployment `2a6d063aefdc4f8d8cbda49cfcf29468`.
+  Live-verified (browser-UA fetches): GET / → 200 app HTML;
+  GET /?table=t-771d4bc8 → 200 app HTML; scratch GM table
+  t-d8dfc946 proves the cycle live — directory 0, submit a turn via
+  the batch path → directory pendingCount 1, approve → 0 (the first
+  check ran into ~30s of edge propagation serving the previous
+  deployment, which omits the key entirely; the re-check was clean).
+  t-e430e4a2's row now reads 0 — verified correct at check time via
+  the GM connector (no pending turns outstanding; pending-5 had
+  been actioned since the bug was filed). No existing table's state
+  was altered.

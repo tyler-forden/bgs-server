@@ -180,6 +180,22 @@ const freshPieces = findAll(spSections[0], hasClass('piece'));
 assert(freshPieces.length >= 15,
   `the fresh-deal state deals pieces onto the board (found ${freshPieces.length} pieces incl. supply templates)`);
 
+// Zone sort order, visible: the late-game bought rows were inserted in
+// purchase order (a scramble of colours) and render grouped by bonus
+// colour — emerald, sapphire, ruby, diamond, onyx — points ascending
+// within a colour, the noble tile last (it carries no bonus).
+{
+  const slotPieces = (section, id) => {
+    const slot = findAll(section, hasClass('board-slot'))
+      .find((s) => s.dataset.componentId === id);
+    return slot ? findAll(slot, hasClass('piece')).map((el) => el.title) : [];
+  };
+  assert(slotPieces(spSections[2], 'p1-cards').join(',') === 'lb6,lb1,lb5,lb0,lb2,lb3,lb4,lb7',
+    'the late-game Player 1 bought row renders grouped by bonus colour (declared sort), noble last');
+  assert(slotPieces(spSections[2], 'p2-cards').join(',') === 'lu2,lu5,lu1,lu3,lu4,lu0,lu6',
+    'the late-game Player 2 bought row renders grouped by bonus colour (declared sort), noble last');
+}
+
 // --- Ninety-nine tab ----------------------------------------------------------------------
 const nnSections = findAll(nnPanel, hasClass('gallery-item'));
 assert(nnSections.length === 4, 'the Ninety-nine tab shows four sections (fresh deal, mid-game, and the private hand from both sides)');
@@ -198,6 +214,15 @@ assert(nnDrift === null,
   assert(trickCards.length === 36 && midTrick.length === 1 &&
     findAll(midTrick[0], hasClass('playing-card')).length === 2,
     'the mid-game state holds all 36 cards with a two-card trick in the centre');
+  // Zone sort order, visible: Player 1's mid-game hand was inserted
+  // scrambled (9♠ A♥ 8♥ J♠ Q♣ 6♠) and renders grouped by suit —
+  // clubs, hearts, spades, diamonds — ascending rank within a suit.
+  const midHand = findAll(nnSections[1], hasClass('board-slot'))
+    .find((s) => s.dataset.componentId === 'p1-hand');
+  const midHandOrder = midHand
+    ? findAll(midHand, hasClass('piece')).map((el) => el.title) : [];
+  assert(midHandOrder.join(',') === 'nh1-4,nh1-2,nh1-1,nh1-5,nh1-0,nh1-3',
+    'the mid-game hand renders in its declared sort order (suit groups, ascending rank)');
 }
 
 {

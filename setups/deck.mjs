@@ -19,16 +19,34 @@
 // 36-card pack — ranks A K Q J 10 9 8 7 6 in each suit (see
 // build-ninetynine.mjs, which cites its rules source).
 
+// Each suit also declares its canonical `order` — where the suit sits
+// when a hand is sorted by suit. The order follows the suit values of
+// Ninety-nine's bidding code (clubs 3, hearts 2, spades 1, diamonds 0 —
+// see build-ninetynine.mjs), highest code first; it is declared data, so
+// a zone's sort declaration can lean on it without the renderer knowing
+// anything about suits.
 export const SUITS = [
-  { id: 'spades', glyph: '♠', color: '#23232a' },
-  { id: 'hearts', glyph: '♥', color: '#c0272d' },
-  { id: 'diamonds', glyph: '♦', color: '#c0272d' },
-  { id: 'clubs', glyph: '♣', color: '#23232a' },
+  { id: 'spades', glyph: '♠', color: '#23232a', order: 2 },
+  { id: 'hearts', glyph: '♥', color: '#c0272d', order: 1 },
+  { id: 'diamonds', glyph: '♦', color: '#c0272d', order: 3 },
+  { id: 'clubs', glyph: '♣', color: '#23232a', order: 0 },
 ];
 
 export const RANKS = ['A', 'K', 'Q', 'J', '10', '9', '8', '7', '6', '5', '4', '3', '2'];
 
-// All 52 card prototypes, suit by suit, ace high down to two.
+// The canonical rank order as numbers: pip ranks at face value, jack 11,
+// queen 12, king 13, ace 14 (ace high). Declared here so a sorted hand
+// can run 6, 7, 8 … K, A without anything interpreting rank strings.
+export const RANK_ORDER = {
+  '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, '10': 10,
+  J: 11, Q: 12, K: 13, A: 14,
+};
+
+// All 52 card prototypes, suit by suit, ace high down to two. Each
+// prototype carries its suit's and rank's canonical order indices
+// (`suitOrder`, `rankOrder`) alongside the display fields, so a zone
+// declaring `sort: ['suitOrder', 'rankOrder']` lines a hand up by suit,
+// ascending rank, from data alone.
 export function classicDeck() {
   const cards = [];
   for (const suit of SUITS) {
@@ -40,6 +58,8 @@ export function classicDeck() {
         suit: suit.id,
         suitGlyph: suit.glyph,
         color: suit.color,
+        suitOrder: suit.order,
+        rankOrder: RANK_ORDER[rank],
       });
     }
   }

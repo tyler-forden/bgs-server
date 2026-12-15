@@ -125,14 +125,24 @@ function buildGame({ id, name, brief, seats, hands, seed }) {
     const at = rowAt(hand.row);
     // The hand: a private player area (no board placement — it renders
     // in the side region). `private` names the owning seat; the dummy
-    // (seat: null) stays public, face-up by design.
+    // (seat: null) stays public, face-up by design. Every hand declares
+    // a sort order — by suit, then ascending rank, read from the order
+    // indices the deck's prototypes carry — so a hand always lines up
+    // grouped and ordered however the cards landed in it. Bid and won
+    // zones declare none: they keep the order cards were laid in.
+    // Every per-player component also declares `seat` (the seat it
+    // belongs to): once that seat is claimed, the labels show the
+    // player's name in place of "Player N" / "PN" — on screen and in
+    // the moves list alike. The dummy's components declare none: it
+    // holds no seat and keeps its name.
     add({
       id: `${hand.key}-hand`, kind: 'zone', label: `${hand.label} — hand`, holds: 'card',
-      ...(hand.seat ? { private: hand.seat } : {}),
+      sort: ['suitOrder', 'rankOrder'],
+      ...(hand.seat ? { private: hand.seat, seat: hand.seat } : {}),
     });
-    add({ id: `${hand.key}-bid`, kind: 'zone', label: `${hand.label} — bid cards`, holds: 'card' }, at.bid);
-    add({ id: `${hand.key}-won`, kind: 'zone', label: `${hand.label} — won tricks`, holds: 'card' }, at.won);
-    add({ id: `${hand.key}-score`, kind: 'counter', label: `${hand.short} Score`, value: 0 });
+    add({ id: `${hand.key}-bid`, kind: 'zone', label: `${hand.label} — bid cards`, holds: 'card', ...(hand.seat ? { seat: hand.seat } : {}) }, at.bid);
+    add({ id: `${hand.key}-won`, kind: 'zone', label: `${hand.label} — won tricks`, holds: 'card', ...(hand.seat ? { seat: hand.seat } : {}) }, at.won);
+    add({ id: `${hand.key}-score`, kind: 'counter', label: `${hand.short} Score`, value: 0, ...(hand.seat ? { seat: hand.seat } : {}) });
   }
 
   // The deal: 12 cards to each hand, one at a time in rotation, as a
@@ -156,7 +166,7 @@ function buildGame({ id, name, brief, seats, hands, seed }) {
     meta: {
       source: RULES_SOURCE,
       generatedBy: 'setups/build-ninetynine.mjs — regenerate with: node setups/build-ninetynine.mjs',
-      notes: 'The pack is deterministically shuffled (fixed seed) at generation time; the top of the deck is the END of its pieces stack. Hands, bid zones and won-trick zones declare holds: "card"; the score counters carry no board placement (side panel). The board placements are presentation data for the zoomable board view. Each live player\'s hand zone declares private: "<seatId>" — a private player area, redacted per reader by the engine (owner and GM see the faces; everyone else sees face-down cards and the count) — and carries no board placement, so it renders in the side region separate from the board. The dummy\'s hand (dummy game) declares no private: it is face-up by design.',
+      notes: 'The pack is deterministically shuffled (fixed seed) at generation time; the top of the deck is the END of its pieces stack. Hands, bid zones and won-trick zones declare holds: "card"; the score counters carry no board placement (side panel). The board placements are presentation data for the zoomable board view. Each live player\'s hand zone declares private: "<seatId>" — a private player area, redacted per reader by the engine (owner and GM see the faces; everyone else sees face-down cards and the count) — and carries no board placement, so it renders in the side region separate from the board. The dummy\'s hand (dummy game) declares no private: it is face-up by design. Every hand zone also declares sort: ["suitOrder", "rankOrder"] — a display-only arrangement (suit, then ascending rank) read from the order indices the classic deck\'s prototypes declare; bid and won-trick zones declare no sort and keep play order. Each live player\'s hand, bid and won-tricks zones and score counter also declare seat: "<seatId>" — the seat they belong to — so once the seat is claimed their labels and action texts show the player\'s name in place of the seat\'s; the dummy\'s components declare no seat and keep the Dummy name.',
     },
     brief, seats, events,
   };
