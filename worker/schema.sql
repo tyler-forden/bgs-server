@@ -37,3 +37,31 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   token_hash  TEXT NOT NULL,
   created_at  INTEGER NOT NULL         -- epoch ms
 );
+
+-- Table stamps (15 Dec 2026): one row per table carrying ONLY public
+-- metadata — the table's version (event_count), activity time, pending
+-- count/version, GM facts, whose turn it is, and who is seated. A
+-- table's Durable Object rewrites its stamp after every mutation, so
+-- the Worker can answer the two hot read paths WITHOUT waking the
+-- object: the tables directory (GET /api/tables) and the client's
+-- no-change poll (GET /api/tables/:id/sync). NO game state and NO
+-- piece data ever lands here — stamps are safe to serve to anyone;
+-- per-viewer redaction stays in the Durable Object, which remains the
+-- only source of state. A missing stamp means "ask the object" (and
+-- the answer backfills the stamp), never "the table is gone".
+CREATE TABLE IF NOT EXISTS table_stamps (
+  table_id         TEXT PRIMARY KEY,   -- e.g. 't-3f9a1c2e' (also the DO name)
+  setup_id         TEXT,
+  setup_name       TEXT,
+  gm_mode          INTEGER NOT NULL DEFAULT 0,
+  gm_username      TEXT,
+  players          TEXT NOT NULL DEFAULT '[]',  -- JSON array of seated usernames
+  player_count     INTEGER NOT NULL DEFAULT 0,
+  current_turn     TEXT,               -- markers.current_turn, or NULL
+  open_entry       TEXT,               -- JSON {seq, actor, actionCount}, or NULL
+  pending_count    INTEGER NOT NULL DEFAULT 0,
+  pending_version  INTEGER NOT NULL DEFAULT 0,
+  event_count      INTEGER NOT NULL DEFAULT 0,  -- the version: actions applied
+  last_activity_at INTEGER,            -- epoch ms of the latest action
+  updated_at       INTEGER NOT NULL DEFAULT 0   -- epoch ms the stamp was written
+);

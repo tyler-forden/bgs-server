@@ -42,11 +42,14 @@ import {
   endTurn,
   approveTurn,
   rejectTurn,
+  gmContext,
+  gmRule,
   undoLastEntry,
   rollDiceInZone,
   sealRoll,
   rollIsSealed,
   summarize,
+  stampFromSummary,
   visiblePending,
   allActions,
   ledgerEntriesSince,
@@ -173,6 +176,55 @@ export class TableObject {
       await this.ctx.storage.put({ entriesCount: now.length });
     }
     this.persistedEntryJson = now;
+    // The mutation is durably stored — now refresh the D1 stamp, so the
+    // Worker's directory and no-change polls see this version without
+    // waking the object again. Inside the same request flow, AFTER the
+    // storage writes, so the stamp never claims a version the object
+    // did not store.
+    await this.writeStamp();
+  }
+
+  // Rewrite this table's row in the D1 `table_stamps` directory from the
+  // CURRENT runtime. Best-effort by design: the stamp is a read
+  // accelerator, never the record — a failed stamp write must not fail
+  // the mutation that triggered it (the SQLITE_TOOBIG lesson: never let
+  // bookkeeping fail a write that already landed). A stale stamp only
+  // costs extra object reads until the next mutation or a repair from
+  // a changed sync read rewrites it.
+  async writeStamp() {
+    if (!this.env.DB || !this.runtime) return;
+    try {
+      const s = stampFromSummary(summarize(this.runtime), this.runtime.pendingVersion);
+      await this.env.DB.prepare(
+        'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, open_entry, pending_count, pending_version, event_count, last_activity_at, updated_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+          'ON CONFLICT(table_id) DO UPDATE SET setup_id = excluded.setup_id, setup_name = excluded.setup_name, ' +
+          'gm_mode = excluded.gm_mode, gm_username = excluded.gm_username, players = excluded.players, ' +
+          'player_count = excluded.player_count, current_turn = excluded.current_turn, open_entry = excluded.open_entry, ' +
+          'pending_count = excluded.pending_count, pending_version = excluded.pending_version, event_count = excluded.event_count, ' +
+          'last_activity_at = excluded.last_activity_at, updated_at = excluded.updated_at'
+      )
+        .bind(
+          s.tableId,
+          s.setupId,
+          s.setupName,
+          s.gmMode ? 1 : 0,
+          s.gmUsername,
+          JSON.stringify(s.players),
+          s.playerCount,
+          s.currentTurn,
+          s.openEntry ? JSON.stringify(s.openEntry) : null,
+          s.pendingCount,
+          s.pendingVersion,
+          s.eventCount,
+          s.lastActivityAt,
+          Date.now()
+        )
+        .run();
+      this.stampWritten = true;
+    } catch {
+      // Deliberately swallowed — see the note above.
+    }
   }
 
   async fetch(request) {
@@ -209,6 +261,11 @@ export class TableObject {
 
     if (!(await this.load())) return json(404, { error: 'table not initialised' });
     const runtime = this.runtime;
+    // A table created before stamps existed gets one the first time its
+    // object wakes under the new code — the directory and sync paths
+    // then stop fanning out to it. Once per instance is enough: every
+    // mutation rewrites the stamp via persist() anyway.
+    if (!this.stampWritten) await this.writeStamp();
     // Set by worker.js only, after it verified a bearer token against D1.
     const authUser = request.headers.get('x-bgs-auth-user');
     // Reads may name a reader (?as=<username>): on GM tables it decides
@@ -219,6 +276,44 @@ export class TableObject {
 
     if (route === '/state' && request.method === 'GET') {
       return json(200, summarize(runtime, asUser));
+    }
+
+    // The combined sync read behind the client's poll (worker.js checks
+    // the D1 stamp first and only forwards here when the client's
+    // version has actually moved — or no stamp exists yet). ONE call
+    // returns everything a poll used to fetch in three: the state
+    // summary for this reader, the ledger delta since the reader's
+    // version, the visible pending list, and the new actions (the
+    // end-turn toast feed). `since` is the EVENTCOUNT of the state the
+    // reader holds: eventCount is exactly the number of actions in the
+    // ledger (the engine's invariant — every applied action bumps it
+    // once, and approval assigns tail seqs), so the reader's action
+    // watermark is since − 1. A missing/negative since, or one AHEAD
+    // of the table (an undo rewound the counter — history was
+    // rewritten), means the FULL ledger: the reader replaces, never
+    // merges. Redaction is the ordinary per-reader one, applied to
+    // every part.
+    if (route === '/sync' && request.method === 'GET') {
+      const rawSince = url.searchParams.get('since');
+      const since = rawSince === null ? NaN : Number(rawSince);
+      const current = runtime.state.eventCount;
+      const full = !Number.isFinite(since) || since < 0 || since > current;
+      const watermark = Number.isFinite(since) && since > 0 ? since - 1 : -1;
+      const actions = allActions(runtime);
+      return json(200, {
+        changed: true,
+        state: summarize(runtime, asUser),
+        entries: redactEntries(
+          runtime,
+          full ? runtime.entries : ledgerEntriesSince(runtime, watermark),
+          asUser
+        ),
+        pending: redactPending(runtime, visiblePending(runtime, asUser), asUser),
+        events: actions.filter((a) => a.seq > watermark).map((a) => redactAction(runtime, a, asUser)),
+        latest: actions.length - 1,
+        pendingVersion: runtime.pendingVersion,
+        fullLedger: full,
+      });
     }
 
     if (route === '/ledger' && request.method === 'GET') {
@@ -348,6 +443,35 @@ export class TableObject {
       if (!result.ok) return json(400, { error: result.error });
       await this.persist();
       return json(200, { rejectedPendingId: result.rejectedPendingId, duplicate: !!result.duplicate });
+    }
+
+    // The single-trip GM ruling (engine gmContext/gmRule): ONE read
+    // carrying the state summary plus the pending turn awaiting a
+    // ruling (and the eventCount a plan must be based on), and ONE
+    // write applying a whole ruling plan atomically — verdict,
+    // bookkeeping movements, final say, end of the GM turn.
+    if (route === '/gm-context' && request.method === 'GET') {
+      return json(200, gmContext(runtime, asUser));
+    }
+
+    if (route === '/gm-rule' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const pinned = pinActor(authUser, body.actor);
+      if (!pinned.ok) return json(403, { error: pinned.error });
+      if (pinned.username) body.actor = pinned.username;
+      const result = gmRule(runtime, body);
+      if (!result.ok) return json(400, { error: result.error });
+      if (!result.duplicate) await this.persist();
+      return json(200, {
+        verdict: result.verdict,
+        pendingId: result.pendingId,
+        approvedEntrySeq: result.approvedEntrySeq,
+        rejectedPendingId: result.rejectedPendingId,
+        closedEntrySeq: result.closedEntrySeq,
+        eventCount: result.eventCount,
+        duplicate: !!result.duplicate,
+        state: result.state,
+      });
     }
 
     if (route === '/undo' && request.method === 'POST') {

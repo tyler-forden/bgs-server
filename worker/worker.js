@@ -6,6 +6,11 @@
 //   GET  /api/setups                 bundled setup registry (id, name, brief)
 //   POST /api/tables                 create a table from a setup
 //   GET  /api/tables/:id             current state summary (stored state)
+//   GET  /api/tables/:id/sync        the client's combined poll read: the
+//                                    D1 stamp answers {changed:false}
+//                                    without waking the object; otherwise
+//                                    one object call returns state +
+//                                    ledger delta + pending + new actions
 //   GET  /api/tables/:id/ledger      per-turn ledger entries
 //   GET  /api/tables/:id/events      actions since ?since=N (polling)
 //   POST /api/tables/:id/events      append a generic movement
@@ -15,6 +20,12 @@
 //                                    table, submits a player's pending turn)
 //   POST /api/tables/:id/approve-turn  GM publishes a pending turn
 //   POST /api/tables/:id/reject-turn   GM sends a pending turn back
+//   GET  /api/tables/:id/gm-context  the single-trip ruling read: state
+//                                    summary + the pending turn awaiting
+//                                    a ruling + its eventCount version
+//   POST /api/tables/:id/gm-rule     the single-trip ruling write: one
+//                                    plan (verdict + bookkeeping + final
+//                                    say + end turn) applied atomically
 //   POST /api/tables/:id/undo        revert the most recent ledger entry
 //   DELETE /api/tables/:id           remove the table entirely (Games page)
 //
@@ -26,6 +37,7 @@
 
 import { TableObject } from './table-object.js';
 import { hashToken, generateToken, bearerToken, pinActor } from '../shared/auth.js';
+import { stampFromSummary } from '../shared/engine.js';
 import ticTacToe from '../setups/tic-tac-toe.json';
 import splendor from '../setups/splendor.json';
 import ninetyNine from '../setups/ninety-nine.json';
@@ -56,6 +68,95 @@ async function authUserFor(request, env) {
     .bind(hash)
     .first();
   return row ? row.username : null;
+}
+
+// --- Table stamps (D1) -----------------------------------------------------
+// One row per table of PUBLIC metadata only (see schema.sql): the
+// object's version counters, activity, seating and turn facts. The
+// object rewrites its stamp after every mutation; the Worker reads
+// stamps to answer the directory and no-change polls WITHOUT waking
+// objects, and repairs/backfills a stamp whenever a read through the
+// object reveals a missing or stale one. A stamp is never the record —
+// state always comes from the object.
+
+function stampRowFromSummary(summary, pendingVersion) {
+  return stampFromSummary(summary, pendingVersion);
+}
+
+async function upsertStamp(env, s) {
+  if (!env.DB || !s || !s.tableId) return;
+  await env.DB.prepare(
+    'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, open_entry, pending_count, pending_version, event_count, last_activity_at, updated_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+      'ON CONFLICT(table_id) DO UPDATE SET setup_id = excluded.setup_id, setup_name = excluded.setup_name, ' +
+      'gm_mode = excluded.gm_mode, gm_username = excluded.gm_username, players = excluded.players, ' +
+      'player_count = excluded.player_count, current_turn = excluded.current_turn, open_entry = excluded.open_entry, ' +
+      'pending_count = excluded.pending_count, pending_version = excluded.pending_version, event_count = excluded.event_count, ' +
+      'last_activity_at = excluded.last_activity_at, updated_at = excluded.updated_at'
+  )
+    .bind(
+      s.tableId,
+      s.setupId,
+      s.setupName,
+      s.gmMode ? 1 : 0,
+      s.gmUsername,
+      JSON.stringify(s.players || []),
+      s.playerCount || 0,
+      s.currentTurn ?? null,
+      s.openEntry ? JSON.stringify(s.openEntry) : null,
+      s.pendingCount || 0,
+      s.pendingVersion || 0,
+      s.eventCount || 0,
+      s.lastActivityAt ?? null,
+      Date.now()
+    )
+    .run();
+}
+
+function directoryRowFromStamp(row) {
+  let players = [];
+  let openEntry = null;
+  try {
+    players = JSON.parse(row.players || '[]');
+  } catch {
+    players = [];
+  }
+  try {
+    openEntry = row.open_entry ? JSON.parse(row.open_entry) : null;
+  } catch {
+    openEntry = null;
+  }
+  return {
+    tableId: row.table_id,
+    setupId: row.setup_id,
+    setupName: row.setup_name,
+    gmMode: !!row.gm_mode,
+    gmUsername: row.gm_username,
+    players,
+    currentTurn: row.current_turn ?? null,
+    openEntry,
+    pendingCount: row.pending_count || 0,
+    lastActivityAt: row.last_activity_at ?? null,
+  };
+}
+
+function directoryRowFromSummary(tableId, s) {
+  return {
+    tableId,
+    setupId: s.setupId,
+    setupName: s.setupName,
+    gmMode: s.gmMode,
+    gmUsername: s.gmUsername,
+    players: s.seats.filter((x) => x.username).map((x) => x.username),
+    currentTurn: s.markers.current_turn ?? null,
+    openEntry: s.ledger.openEntry,
+    // The summary's viewer-independent count of turns awaiting the
+    // GM — NOT s.pending.length: that list is filtered to what THIS
+    // reader may see, so it read 0 for everyone but the GM while a
+    // turn genuinely waited.
+    pendingCount: s.pendingCount,
+    lastActivityAt: s.lastActivityAt,
+  };
 }
 
 export default {
@@ -99,13 +200,26 @@ export default {
     }
 
     // --- GET /api/tables — table directory (summaries, for the GM CLI) -----
+    // Served from the D1 table_stamps rows wherever they exist (the
+    // normal case: every object's mutations rewrite its stamp), so a
+    // directory read wakes NO Durable Object. Tables without a stamp
+    // yet (created before stamps, or whose stamp write was lost) fall
+    // back to the per-object read, and that read backfills the stamp.
+    // The response shape is exactly what it has always been.
     if (request.method === 'GET' && url.pathname === '/api/tables') {
       const pinned = pinActor(authUser, url.searchParams.get('as'));
       if (!pinned.ok) return json(403, { error: pinned.error });
       if (!env.DB) return json(200, { tables: [] });
       const rows = await env.DB.prepare('SELECT id FROM tables ORDER BY created_at').all();
+      const stampRows = await env.DB.prepare('SELECT * FROM table_stamps').all();
+      const stamps = new Map((stampRows.results || []).map((r) => [r.table_id, r]));
       const tables = [];
       for (const row of rows.results || []) {
+        const stamp = stamps.get(row.id);
+        if (stamp) {
+          tables.push(directoryRowFromStamp(stamp));
+          continue;
+        }
         const stub = env.TABLE.getByName(row.id);
         const target = new URL('https://table/state');
         target.searchParams.set('table', row.id);
@@ -113,22 +227,12 @@ export default {
         const res = await stub.fetch(target.toString(), { method: 'GET' });
         if (!res.ok) continue;
         const s = await res.json();
-        tables.push({
-          tableId: row.id,
-          setupId: s.setupId,
-          setupName: s.setupName,
-          gmMode: s.gmMode,
-          gmUsername: s.gmUsername,
-          players: s.seats.filter((x) => x.username).map((x) => x.username),
-          currentTurn: s.markers.current_turn ?? null,
-          openEntry: s.ledger.openEntry,
-          // The summary's viewer-independent count of turns awaiting
-          // the GM — NOT s.pending.length: that list is filtered to
-          // what THIS reader may see, so it read 0 for everyone but
-          // the GM while a turn genuinely waited.
-          pendingCount: s.pendingCount,
-          lastActivityAt: s.lastActivityAt,
-        });
+        tables.push(directoryRowFromSummary(row.id, s));
+        // Backfill: the summary carries no pendingVersion (that lives
+        // on the events feed), so the stamp starts at 0 for it — a
+        // sync read repairs it from the object's own response the
+        // first time a poll actually reaches the object.
+        await upsertStamp(env, stampRowFromSummary(s, 0)).catch(() => {});
       }
       return json(200, { tables });
     }
@@ -198,12 +302,115 @@ export default {
         if (!wipe.ok) return json(502, { error: 'the table storage could not be cleared' });
         if (env.DB) {
           await env.DB.prepare('DELETE FROM tables WHERE id = ?').bind(tableId).run();
+          await env.DB.prepare('DELETE FROM table_stamps WHERE table_id = ?').bind(tableId).run();
         }
         return json(200, { deleted: tableId });
       }
     }
 
-    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|submit-turn|approve-turn|reject-turn|undo|roll))?$/);
+    // --- GET /api/tables/:id/sync — the client's combined poll read --------
+    // ?since=<eventCount>&pv=<pendingVersion>&user=<name>. The STAMP
+    // answers the common case: when the table's eventCount (and the
+    // pending version, when the client sends one) match the client's,
+    // nothing the client renders has changed — a submission moves only
+    // the pending version, an approval moves both — so the Worker
+    // replies {changed:false} from D1 alone and the Durable Object is
+    // never woken. On any mismatch (or no stamp), ONE object call
+    // returns state + ledger delta + pending + new actions, and the
+    // Worker's copy of the stamp is repaired from that response.
+    const syncMatch = url.pathname.match(/^\/api\/tables\/([^/]+)\/sync$/);
+    if (request.method === 'GET' && syncMatch) {
+      const tableId = syncMatch[1];
+      const pinned = pinActor(
+        authUser,
+        url.searchParams.get('user') ?? url.searchParams.get('as')
+      );
+      if (!pinned.ok) return json(403, { error: pinned.error });
+      const sinceRaw = url.searchParams.get('since');
+      const since = sinceRaw === null ? NaN : Number(sinceRaw);
+      const pvRaw = url.searchParams.get('pv');
+      const pv = pvRaw === null ? null : Number(pvRaw);
+      if (env.DB && Number.isFinite(since) && since >= 0) {
+        const stamp = await env.DB.prepare('SELECT * FROM table_stamps WHERE table_id = ?')
+          .bind(tableId)
+          .first()
+          .catch(() => null);
+        if (
+          stamp &&
+          stamp.event_count === since &&
+          (pv === null || stamp.pending_version === pv)
+        ) {
+          return json(200, {
+            changed: false,
+            eventCount: stamp.event_count,
+            pendingVersion: stamp.pending_version,
+          });
+        }
+      }
+      const stub = env.TABLE.getByName(tableId);
+      const headers = { 'content-type': 'application/json' };
+      if (authUser) headers['x-bgs-auth-user'] = authUser;
+      const target = new URL('https://table/sync');
+      target.searchParams.set('table', tableId);
+      if (Number.isFinite(since)) target.searchParams.set('since', String(since));
+      if (pinned.username) target.searchParams.set('as', pinned.username);
+      let res = await stub.fetch(target.toString(), { method: 'GET', headers });
+      if (res.status === 404) {
+        // Either the table does not exist (the object's own 404 names
+        // that) or its object is still running pre-sync code (object
+        // code rolls out as instances reload after a deploy). Tell the
+        // two apart with the plain state read: a live table gets its
+        // sync response composed from the long-standing routes; a
+        // missing table keeps the 404.
+        const probe = new URL('https://table/state');
+        probe.searchParams.set('table', tableId);
+        if (pinned.username) probe.searchParams.set('as', pinned.username);
+        const probeRes = await stub.fetch(probe.toString(), { method: 'GET', headers });
+        if (probeRes.ok) {
+          const state = await probeRes.json();
+          const current = state.eventCount || 0;
+          const full = !Number.isFinite(since) || since < 0 || since > current;
+          const watermark = Number.isFinite(since) && since > 0 ? since - 1 : -1;
+          const ledgerUrl = new URL('https://table/ledger');
+          ledgerUrl.searchParams.set('table', tableId);
+          if (!full) ledgerUrl.searchParams.set('since', String(watermark));
+          if (pinned.username) ledgerUrl.searchParams.set('as', pinned.username);
+          const eventsUrl = new URL('https://table/events');
+          eventsUrl.searchParams.set('table', tableId);
+          eventsUrl.searchParams.set('since', String(watermark));
+          if (pinned.username) eventsUrl.searchParams.set('as', pinned.username);
+          const [ledgerRes, eventsRes] = await Promise.all([
+            stub.fetch(ledgerUrl.toString(), { method: 'GET', headers }),
+            stub.fetch(eventsUrl.toString(), { method: 'GET', headers }),
+          ]);
+          const ledger = await ledgerRes.json();
+          const feed = await eventsRes.json();
+          const composed = {
+            changed: true,
+            state,
+            entries: ledger.entries || [],
+            pending: ledger.pending || [],
+            events: feed.events || [],
+            latest: feed.latest,
+            pendingVersion: feed.pendingVersion,
+            fullLedger: full,
+          };
+          if (env.DB) {
+            await upsertStamp(env, stampRowFromSummary(state, feed.pendingVersion)).catch(() => {});
+          }
+          return json(200, composed);
+        }
+      }
+      if (res.ok && env.DB) {
+        const body = await res.clone().json().catch(() => null);
+        if (body && body.state) {
+          await upsertStamp(env, stampRowFromSummary(body.state, body.pendingVersion)).catch(() => {});
+        }
+      }
+      return res;
+    }
+
+    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|undo|roll))?$/);
     if (m) {
       const [, tableId, , sub] = m;
       const stub = env.TABLE.getByName(tableId);

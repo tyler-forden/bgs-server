@@ -1,5 +1,5 @@
 {
-  "description": "Board Game Sandbox \u2014 generic table, generic movements, per-turn ledger; interpretation belongs to the players and the AI GM. Vanilla JS, no dependencies.",
+  "description": "Board Game Sandbox — generic table, generic movements, per-turn ledger; interpretation belongs to the players and the AI GM. Vanilla JS, no dependencies.",
   "name": "board-game-sandbox-app",
   "private": true,
   "scripts": {
@@ -14,6 +14,7 @@
   "type": "module",
   "version": "0.2.0",
   "devDependencies": {
+    "jsdom": "^31.3.0",
     "wrangler": "^4.173.1"
   }
 }

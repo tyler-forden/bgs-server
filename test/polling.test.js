@@ -4,7 +4,14 @@
 import {
   FAST_POLL_MS,
   SLOW_POLL_MS,
+  MAX_POLL_MS,
+  ACTIVE_WINDOW_MS,
+  RETURN_POLL_AFTER_MS,
   pollIntervalMs,
+  pollBackoffMs,
+  pollWaitMs,
+  streakGrows,
+  shouldPollOnReturn,
   hasSubmittedTurnAwaiting,
   mergeLedgerEntries,
   endTurnToasts,
@@ -126,6 +133,45 @@ assert(endTurnToasts(
 const twoFresh = endTurnToasts([sig(11, 'tyler'), sig(12, 'tyler')], viewer);
 assert(twoFresh.length === 2 && twoFresh[0].includes('tyler'),
   'two fresh signals in one poll toast twice, in feed order');
+
+// --- the no-change backoff ---------------------------------------------------------
+assert(MAX_POLL_MS === 30000, 'the backoff cap is 30s');
+assert(pollBackoffMs(FAST_POLL_MS, 0) === 3000,
+  'streak 0: the base interval, unchanged');
+assert(pollBackoffMs(FAST_POLL_MS, 1) === 4500 && pollBackoffMs(FAST_POLL_MS, 2) === 6750,
+  'each consecutive no-change poll stretches the wait by ×1.5 (4500, 6750)');
+assert(pollBackoffMs(FAST_POLL_MS, 3) === 10125 && pollBackoffMs(FAST_POLL_MS, 4) === 15188
+  && pollBackoffMs(FAST_POLL_MS, 5) === 22782,
+  'the stretch compounds (10125, 15188, 22782)');
+assert(pollBackoffMs(FAST_POLL_MS, 6) === MAX_POLL_MS && pollBackoffMs(FAST_POLL_MS, 40) === MAX_POLL_MS,
+  'the stretch caps at 30s and stays there however long the quiet runs');
+assert(pollBackoffMs(SLOW_POLL_MS, 0) === SLOW_POLL_MS && pollBackoffMs(SLOW_POLL_MS, 9) === MAX_POLL_MS,
+  'a base already at the cap (the GM-table slow situation) stays at the cap');
+assert(pollBackoffMs(0, 3) === pollBackoffMs(FAST_POLL_MS, 3) && pollBackoffMs(FAST_POLL_MS, -2) === FAST_POLL_MS,
+  'a missing base falls back to fast; a negative streak is no streak');
+
+// --- pointer engagement holds the backoff down --------------------------------------
+assert(ACTIVE_WINDOW_MS === 10000, 'the engagement window is 10s of pointer quiet');
+assert(pollWaitMs(FAST_POLL_MS, 9, 0) === FAST_POLL_MS,
+  'engaged (pointer just moved): the base interval, however long the streak');
+assert(pollWaitMs(FAST_POLL_MS, 9, ACTIVE_WINDOW_MS) === FAST_POLL_MS,
+  'engaged at the window edge: still the base interval');
+assert(pollWaitMs(FAST_POLL_MS, 9, ACTIVE_WINDOW_MS + 1) === MAX_POLL_MS,
+  'one ms past the window: idle — the full backoff applies');
+assert(pollWaitMs(FAST_POLL_MS, 2, null) === 6750 && pollWaitMs(FAST_POLL_MS, 2, Infinity) === 6750,
+  'no pointer activity ever (null/Infinity): the plain backoff');
+assert(pollWaitMs(SLOW_POLL_MS, 0, 500) === SLOW_POLL_MS,
+  'engaged on a slow-base situation (my GM-table turn): the base itself, no stretch and no snap');
+assert(streakGrows(0) === false && streakGrows(ACTIVE_WINDOW_MS) === false,
+  'the streak does not grow while the viewer is engaged');
+assert(streakGrows(ACTIVE_WINDOW_MS + 1) === true && streakGrows(Infinity) === true && streakGrows(null) === true,
+  'the streak grows only once the pointer has been quiet past the window (or never moved)');
+
+// --- returning to the page polls immediately ------------------------------------------
+assert(RETURN_POLL_AFTER_MS === 3000, 'the return rule: a poll more than 3s old is stale on return');
+assert(shouldPollOnReturn(10000, 0) === true, 'no poll yet: poll on return');
+assert(shouldPollOnReturn(10000, 7000) === true, 'last poll exactly 3s ago: poll on return');
+assert(shouldPollOnReturn(10000, 7001) === false, 'last poll under 3s ago: no extra poll on return');
 
 console.log(failures === 0 ? '\nPASS' : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

@@ -18,10 +18,12 @@
 // the same changes on the next cycle.
 //
 // This test drives the REAL page (test/clientharness.js) as a viewer
-// on an open tic-tac-toe table, injects ONE 500 on a ledger read at
+// on an open tic-tac-toe table, injects ONE 500 on a sync read at
 // exactly the poll that carries the other player's move, and asserts
 // the move still reaches the viewer's board on a later poll — no
-// reload, no refresh.
+// reload, no refresh. Since the sync build the poll is a SINGLE
+// request, so the failure is all-or-nothing: no watermark moves, and
+// the next cycle retries the same change whole.
 //
 // Run:  node test/clientpoll.test.js
 
@@ -42,13 +44,13 @@ try {
   await ev('Alex', 'seat_claimed', { seat: 'X', username: 'Alex' });
   await ev('Sam', 'seat_claimed', { seat: 'O', username: 'Sam' });
 
-  // Fault injection: the FIRST ledger GET after arming fails with a
+  // Fault injection: the FIRST sync GET after arming fails with a
   // 500, exactly like the incident window's disrupted reads; every
   // other request passes through to the real server.
   let armed = false;
   let injected = 0;
   const fetchHook = (url) => {
-    if (armed && url.includes('/ledger')) {
+    if (armed && url.includes('/sync')) {
       armed = false;
       injected++;
       return new Response(JSON.stringify({ error: 'injected failure' }), {
@@ -68,8 +70,7 @@ try {
   assert(pieceEls().length === 0, 'no pieces on the board yet');
 
   // Alex plays a cross; the viewer's next poll detects the new
-  // actions, downloads the state, and its LEDGER read is the one
-  // that fails.
+  // actions, and its SYNC read is the one that fails.
   armed = true;
   const spawn = await ev('Alex', 'piece_spawned', {
     fromSupply: 'x-supply', to: { component: 'board', cell: 0 },
@@ -84,7 +85,7 @@ try {
     await h.until(() => pieceEls().length === 1, 'Alex’s piece reaches Sam’s board', 20000);
     appeared = true;
   } catch { appeared = false; }
-  assert(injected === 1, 'the ledger failure really was injected mid-poll');
+  assert(injected === 1, 'the sync failure really was injected mid-poll');
   assert(appeared, 'the viewer recovered from the failed poll — the move arrived on a later poll, no refresh needed');
 
   h.restore();

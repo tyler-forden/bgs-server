@@ -20,6 +20,14 @@
 //     submitted as ONE batch (POST /submit-turn) — the batch becomes a
 //     pending entry only if it folds cleanly onto the current public
 //     state; one-at-a-time player movements are refused outright.
+//   - The single-trip GM ruling (POST /gm-rule over GET /gm-context):
+//     one plan — verdict, bookkeeping, final say, end of the GM turn —
+//     applied atomically and refused when its baseEventCount is stale.
+//   - The combined sync read (GET /sync over the table stamps): a
+//     no-change answer carries no state; a changed answer carries
+//     state + ledger delta + new actions in one payload, redacted per
+//     viewer; a submission moves the pending version so the GM's poll
+//     wakes; the directory rows come from the same stamps.
 //
 //   node test/e2e.js
 //
@@ -2129,6 +2137,249 @@ try {
     'the served playback machinery knows the scorecard_cell_set step');
   assert(yzGalleryJs.text.includes("'Scorecard'") && yzGalleryJs.text.includes('scorecardEl'),
     'the served gallery shows the scorecard fixture, built by the real builder');
+
+  // --- the single-trip GM ruling: gm-context + gm-rule ------------------------
+  // Tyler's ruling-latency design (15 Dec 2026): after the "GM thinking"
+  // annotation, a ruling is ONE context read and ONE plan write — the
+  // plan carries the verdict, the GM's bookkeeping movements, the final
+  // say and the end of the GM turn, applied atomically and guarded by
+  // the context's eventCount.
+  const createdRule = await req('POST', '/api/tables', {
+    setupId: 'tic-tac-toe', gm: true, gmUsername: 'rule-gina', brief: BRIEF,
+  });
+  assert(createdRule.status === 201 && createdRule.data.tableId, 'single-trip fixture: GM table created');
+  const tr = createdRule.data.tableId;
+  await send(tr, 'seat_claimed', 'henry', { seat: 'X', username: 'henry' });
+  await send(tr, 'seat_claimed', 'ivan', { seat: 'O', username: 'ivan' });
+  await send(tr, 'marker_set', 'rule-gina', { key: 'current_turn', value: 'henry' });
+  await req('POST', `/api/tables/${tr}/end-turn`, { actor: 'rule-gina' });
+  r = await submitTurn(tr, 'henry', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 4 } } },
+  ], 'rule-henry-1');
+  assert(r.status === 200 && r.data.pendingId, 'single-trip fixture: henry\'s turn is submitted');
+  const rulePending1 = r.data.pendingId;
+
+  r = await req('GET', `/api/tables/${tr}/gm-context?as=rule-gina`);
+  assert(r.status === 200 && r.data.pendingTurn && r.data.pendingTurn.id === rulePending1,
+    'GET gm-context singles out the waiting turn for the GM');
+  assert(typeof r.data.baseEventCount === 'number' && r.data.state.pendingCount === 1,
+    'gm-context carries the plan base (eventCount) and the state summary');
+  const ruleBase = r.data.baseEventCount;
+  r = await req('GET', `/api/tables/${tr}/gm-context?as=ivan`);
+  assert(r.status === 200 && r.data.pendingTurn === null,
+    'gm-context for the other player names no waiting turn');
+
+  r = await req('POST', `/api/tables/${tr}/gm-rule`, {
+    actor: 'rule-gina', pendingId: rulePending1, baseEventCount: ruleBase - 1,
+    verdict: 'approve', say: 'GM: Approved.',
+  });
+  assert(r.status === 400 && /moved on since the context/.test(r.data.error || ''),
+    'a plan based on a stale eventCount is refused over HTTP');
+
+  await send(tr, 'annotation', 'rule-gina', { text: 'GM thinking — looking at henry\'s move…' });
+  const ruleCtx2 = (await req('GET', `/api/tables/${tr}/gm-context?as=rule-gina`)).data;
+  r = await req('POST', `/api/tables/${tr}/gm-rule`, {
+    actor: 'rule-gina', pendingId: rulePending1, baseEventCount: ruleCtx2.baseEventCount,
+    verdict: 'approve',
+    actions: [{ type: 'marker_set', payload: { key: 'current_turn', value: 'ivan' } }],
+    say: 'GM: Approved — centre X, legal.',
+    idempotencyKey: 'rule-plan-1',
+  }, );
+  assert(r.status === 200 && r.data.verdict === 'approve' && r.data.approvedEntrySeq != null,
+    'POST gm-rule applies the approval plan in one write');
+  assert(r.data.state && r.data.state.markers.current_turn === 'ivan' &&
+    Object.keys(r.data.state.pieces).length === 1,
+    'the gm-rule response carries the post-ruling state (piece landed, play passed)');
+  r = await req('POST', `/api/tables/${tr}/gm-rule`, {
+    actor: 'rule-gina', pendingId: rulePending1, baseEventCount: ruleCtx2.baseEventCount,
+    verdict: 'approve',
+    actions: [{ type: 'marker_set', payload: { key: 'current_turn', value: 'ivan' } }],
+    say: 'GM: Approved — centre X, legal.',
+    idempotencyKey: 'rule-plan-1',
+  });
+  assert(r.status === 200 && r.data.duplicate === true, 'a retried gm-rule returns the original result');
+  let ruleState = await getState(tr, 'rule-gina');
+  assert(ruleState.pendingCount === 0 && ruleState.ledger.openEntry === null,
+    'after the plan: nothing pending, no entry left open');
+
+  // Rejection through a plan: ivan's turn is sent back with the reason
+  // recorded in the entry and the default final say in the ledger.
+  r = await submitTurn(tr, 'ivan', [
+    { type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 4 } } },
+  ], 'rule-ivan-1');
+  const rulePending2 = r.data.pendingId;
+  const ruleCtx3 = (await req('GET', `/api/tables/${tr}/gm-context?as=rule-gina`)).data;
+  r = await req('POST', `/api/tables/${tr}/gm-rule`, {
+    actor: 'rule-gina', pendingId: rulePending2, baseEventCount: ruleCtx3.baseEventCount,
+    verdict: 'reject', reason: 'the centre is already taken — pick another cell',
+    idempotencyKey: 'rule-plan-2',
+  });
+  assert(r.status === 200 && r.data.rejectedPendingId === rulePending2, 'POST gm-rule rejects through a plan');
+  ruleState = await getState(tr, 'ivan');
+  const rejectedSeen = ruleState.pending.find((p) => p.id === rulePending2);
+  assert(rejectedSeen && rejectedSeen.status === 'rejected' && /already taken/.test(rejectedSeen.rejection.text),
+    'the rejected turn is visible to its player with the reason');
+  assert(Object.keys(ruleState.pieces).length === 1, 'the rejected turn landed nothing');
+
+  // Hold through a plan: play passes back to henry, he submits, the GM
+  // holds with a question — the turn stays pending — then approves it
+  // from a fresh context.
+  await send(tr, 'marker_set', 'rule-gina', { key: 'current_turn', value: 'henry' });
+  await req('POST', `/api/tables/${tr}/end-turn`, { actor: 'rule-gina' });
+  r = await submitTurn(tr, 'henry', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 8 } } },
+  ], 'rule-henry-2');
+  const rulePending3 = r.data.pendingId;
+  const ruleCtx4 = (await req('GET', `/api/tables/${tr}/gm-context?as=rule-gina`)).data;
+  r = await req('POST', `/api/tables/${tr}/gm-rule`, {
+    actor: 'rule-gina', pendingId: rulePending3, baseEventCount: ruleCtx4.baseEventCount,
+    verdict: 'hold', say: 'GM: Quick check — corner or centre?',
+    idempotencyKey: 'rule-plan-3',
+  });
+  assert(r.status === 200 && r.data.verdict === 'hold', 'POST gm-rule holds a turn with a question');
+  ruleState = await getState(tr, 'rule-gina');
+  assert(ruleState.pendingCount === 1, 'the held turn is still waiting');
+  const ruleCtx5 = (await req('GET', `/api/tables/${tr}/gm-context?as=rule-gina`)).data;
+  r = await req('POST', `/api/tables/${tr}/gm-rule`, {
+    actor: 'rule-gina', pendingId: rulePending3, baseEventCount: ruleCtx5.baseEventCount,
+    verdict: 'approve', say: 'GM: Approved — corner confirmed.',
+    idempotencyKey: 'rule-plan-4',
+  });
+  assert(r.status === 200 && Object.keys(r.data.state.pieces).length === 2,
+    'the held turn approves from a fresh context');
+
+  // --- the combined sync read + table stamps -----------------------------------
+  // The client's poll is ONE request (15 Dec 2026): it carries the
+  // version of the state it holds (eventCount, plus the pending
+  // version), and the server answers {changed:false} from the table's
+  // stamp — D1 on the Worker, the in-memory map locally — without
+  // waking the table's object; on a mismatch, ONE payload carries the
+  // state, the ledger delta, the visible pending list and the new
+  // actions. eventCount is exactly the number of ledger actions (the
+  // engine's invariant), so the delta watermark is the version − 1.
+  const getSync = (t, since, pv, user) =>
+    req('GET', `/api/tables/${t}/sync?since=${since}${pv != null ? `&pv=${pv}` : ''}${user ? `&user=${encodeURIComponent(user)}` : ''}`);
+
+  const createdSync = await req('POST', '/api/tables', { setupId: 'tic-tac-toe' });
+  assert(createdSync.status === 201 && createdSync.data.tableId, 'sync fixture: table created');
+  const tsyn = createdSync.data.tableId;
+  const syn0 = await getState(tsyn);
+  r = await getSync(tsyn, -1);
+  assert(r.status === 200 && r.data.changed === true && r.data.fullLedger === true,
+    'sync with no version returns the full payload, flagged full');
+  assert(r.data.state.eventCount === syn0.eventCount && r.data.entries.length === syn0.ledger.entryCount,
+    'the full sync carries the current state and the whole ledger');
+  assert(r.data.latest === syn0.eventCount - 1 && typeof r.data.pendingVersion === 'number',
+    'the full sync carries the action watermark and the pending version');
+  const synPv = r.data.pendingVersion;
+  r = await getSync(tsyn, syn0.eventCount, synPv);
+  assert(r.status === 200 && r.data.changed === false && r.data.eventCount === syn0.eventCount && !('state' in r.data),
+    'sync at the current version answers changed:false from the stamp — no state in the reply');
+  await send(tsyn, 'seat_claimed', 'sync-alex', { seat: 'X', username: 'sync-alex' });
+  const syn1 = await getState(tsyn);
+  r = await getSync(tsyn, syn0.eventCount, synPv);
+  assert(r.data.changed === true && r.data.fullLedger === false,
+    'after a move, sync at the old version returns a delta, not the full ledger');
+  assert(r.data.state.eventCount === syn1.eventCount && r.data.latest === syn1.eventCount - 1,
+    'the delta sync state and watermark are current');
+  assert(r.data.events.length === 1 && r.data.events[0].type === 'seat_claimed',
+    'the delta sync carries exactly the new action (the toast feed)');
+  assert(r.data.entries.some((e) => e.actions.some((a) => a.seq === syn0.eventCount)),
+    'the delta entries include the entry holding the new action');
+  r = await getSync(tsyn, syn1.eventCount, r.data.pendingVersion);
+  assert(r.data.changed === false, 'caught up again: the next sync is quiet');
+  r = await getSync(tsyn, syn1.eventCount + 10);
+  assert(r.data.changed === true && r.data.fullLedger === true && r.data.entries.length === syn1.ledger.entryCount,
+    'a version AHEAD of the table (an undo rewound the counter) returns the full ledger');
+  r = await req('GET', '/api/tables/t-nosuch99/sync?since=-1');
+  assert(r.status === 404, 'sync on a missing table 404s');
+
+  // The pending-version channel: a submission moves ONLY the pending
+  // version (plus its one ledger note) — the GM's poll must still wake.
+  const createdGmSync = await req('POST', '/api/tables', {
+    setupId: 'tic-tac-toe', gm: true, gmUsername: 'sync-gm', brief: BRIEF,
+  });
+  const tgs = createdGmSync.data.tableId;
+  await send(tgs, 'seat_claimed', 'sync-henry', { seat: 'X', username: 'sync-henry' });
+  await send(tgs, 'seat_claimed', 'sync-ivan', { seat: 'O', username: 'sync-ivan' });
+  await send(tgs, 'marker_set', 'sync-gm', { key: 'current_turn', value: 'sync-henry' });
+  await req('POST', `/api/tables/${tgs}/end-turn`, { actor: 'sync-gm' });
+  r = await getSync(tgs, -1, null, 'sync-gm');
+  const gmEc = r.data.state.eventCount;
+  const gmPv = r.data.pendingVersion;
+  r = await getSync(tgs, gmEc, gmPv, 'sync-gm');
+  assert(r.data.changed === false, 'GM sync: a quiet table answers changed:false for the GM too');
+  r = await submitTurn(tgs, 'sync-henry', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 0 } } },
+  ], 'sync-sub-1');
+  assert(r.status === 200 && r.data.pendingId, 'GM sync fixture: the turn is submitted');
+  const gmPendingId = r.data.pendingId;
+  const gmAfter = await getState(tgs, 'sync-gm');
+  assert(gmAfter.eventCount === gmEc + 1,
+    'the submission itself adds exactly one public action (its ledger note); the turn stays private');
+  r = await getSync(tgs, gmEc, gmPv, 'sync-gm');
+  assert(r.data.changed === true && r.data.pending.some((p) => p.id === gmPendingId),
+    'after the submission, the GM sync at the old version returns the waiting turn');
+  const gmPv2 = r.data.pendingVersion;
+  assert(gmPv2 !== gmPv, 'the submission moved the pending version');
+  r = await getSync(tgs, gmAfter.eventCount, gmPv, 'sync-gm');
+  assert(r.data.changed === true,
+    'a stale pending version alone (eventCount current) still answers changed — the GM sees submissions promptly');
+  r = await getSync(tgs, gmAfter.eventCount, gmPv2, 'sync-gm');
+  assert(r.data.changed === false, 'with both versions current, the GM sync is quiet again');
+  r = await getSync(tgs, -1, null, 'sync-ivan');
+  assert(r.data.pending.length === 0 && r.data.state.pendingCount === 1,
+    'the opponent\'s sync shows the pending count but not the waiting turn itself');
+  {
+    const dir = (await req('GET', '/api/tables')).data.tables;
+    const row = dir.find((x) => x.tableId === tgs);
+    assert(row && row.pendingCount === 1 && row.currentTurn === 'sync-henry' &&
+      row.players.join(',') === 'sync-henry,sync-ivan' && row.gmMode === true && row.gmUsername === 'sync-gm',
+      'the directory row (stamp-served) carries the submission, the turn and the seated players');
+  }
+
+  // Redaction rides the sync payload exactly like the plain reads.
+  const created99s = await req('POST', '/api/tables', { setupId: 'ninety-nine' });
+  const t99s = created99s.data.tableId;
+  await send(t99s, 'seat_claimed', 'sync-tyler', { seat: 'P1', username: 'sync-tyler' });
+  const tyState = await getState(t99s, 'sync-tyler');
+  const tyHandS = Object.values(tyState.pieces).filter((p) => p.location.component === 'p1-hand');
+  assert(tyHandS.length === 12 && tyHandS.every((p) => typeof p.rank === 'string' && !p.hidden),
+    'sync redaction fixture: the owner reads his dealt hand in full');
+  r = await getSync(t99s, -1, null, 'sync-matt');
+  const mattHandS = Object.values(r.data.state.pieces).filter((p) => p.location.component === 'p1-hand');
+  assert(mattHandS.length === 12 &&
+    mattHandS.every((p) => p.hidden === true && !('rank' in p) && p.label === 'Face-down card'),
+    'sync as an opponent: the hand arrives as 12 face-down stubs');
+  {
+    const syncJson = JSON.stringify(r.data);
+    assert(tyHandS.every((p) => !syncJson.includes(p.label)),
+      'no label of any card in the owner\'s hand appears anywhere in the opponent\'s sync payload (state or ledger)');
+  }
+  const playedS = tyHandS[0];
+  const beforePlay = await getState(t99s, 'sync-matt');
+  await send(t99s, 'piece_moved', 'sync-tyler', { pieceId: playedS.id, to: { component: 'p1-hand' } });
+  r = await getSync(t99s, beforePlay.eventCount, null, 'sync-matt');
+  assert(r.data.changed === true && r.data.events.length === 1 &&
+    r.data.events[0].text === 'sync-tyler moved a face-down card',
+    'the delta sync\'s action feed scrubs a move inside the private area');
+  const midPlay = await getState(t99s, 'sync-matt');
+  await send(t99s, 'piece_moved', 'sync-tyler', { pieceId: playedS.id, to: { component: 'trick' } });
+  r = await getSync(t99s, midPlay.eventCount, null, 'sync-matt');
+  assert(r.data.changed === true && r.data.fullLedger === false,
+    'sync delta after a card is played out of a private hand');
+  const trickCard = Object.values(r.data.state.pieces).find((p) => p.id === playedS.id);
+  assert(trickCard && trickCard.label === playedS.label && !trickCard.hidden,
+    'the played card is fully visible in the delta sync state (it left the private area)');
+
+  // Served wiring: the client's poll is the sync read with the backoff.
+  const appJsSync = await reqText('/app.js');
+  assert(appJsSync.status === 200 && appJsSync.text.includes('/sync?since=') && appJsSync.text.includes('pollWaitMs') &&
+    appJsSync.text.includes('notePointerActivity') && appJsSync.text.includes('pollOnReturn'),
+    'the served client polls the sync endpoint, waits by the engagement-aware rule, and wires pointer activity + return polls');
+  const pollingJsSync = await reqText('/polling.js');
+  assert(pollingJsSync.status === 200 && pollingJsSync.text.includes('pollBackoffMs') && pollingJsSync.text.includes('MAX_POLL_MS'),
+    'the served polling module carries the backoff helper and its cap');
 
   console.log(failures === 0 ? '\nPASS' : `\nFAIL (${failures} assertion(s) failed)`);
   process.exitCode = failures === 0 ? 0 : 1;

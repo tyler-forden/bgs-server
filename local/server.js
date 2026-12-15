@@ -24,11 +24,14 @@ import {
   endTurn,
   approveTurn,
   rejectTurn,
+  gmContext,
+  gmRule,
   undoLastEntry,
   rollDiceInZone,
   sealRoll,
   rollIsSealed,
   summarize,
+  stampFromSummary,
   visiblePending,
   allActions,
   ledgerEntriesSince,
@@ -47,6 +50,50 @@ const PORT = process.env.PORT || 8787;
 
 // tableId -> { setup, runtime }
 const tables = new Map();
+
+// Table stamps (the local mirror of the Worker's D1 table_stamps): one
+// public-metadata row per table — version counters, activity, seating
+// and turn facts, NO state — refreshed after every mutation, so the
+// directory and the sync no-change answer read the stamp, not the
+// runtime. A missing stamp is computed from the runtime on first read
+// (the backfill), never treated as a missing table.
+const stamps = new Map();
+
+function refreshStamp(tableId) {
+  const t = tables.get(tableId);
+  if (!t) {
+    stamps.delete(tableId);
+    return;
+  }
+  stamps.set(tableId, stampFromSummary(summarize(t.runtime), t.runtime.pendingVersion));
+}
+
+function stampFor(tableId) {
+  if (!stamps.has(tableId) && tables.has(tableId)) refreshStamp(tableId);
+  return stamps.get(tableId) || null;
+}
+
+// The combined sync payload — the same shape and watermark rules as the
+// Durable Object's /sync route (see worker/table-object.js): `since` is
+// the eventCount of the state the reader holds, the action watermark is
+// since − 1, and a missing/negative/ahead-of-table since means the
+// FULL ledger (the reader replaces, never merges).
+function syncPayload(runtime, since, asUser) {
+  const current = runtime.state.eventCount;
+  const full = !Number.isFinite(since) || since < 0 || since > current;
+  const watermark = Number.isFinite(since) && since > 0 ? since - 1 : -1;
+  const actions = allActions(runtime);
+  return {
+    changed: true,
+    state: summarize(runtime, asUser),
+    entries: redactEntries(runtime, full ? runtime.entries : ledgerEntriesSince(runtime, watermark), asUser),
+    pending: redactPending(runtime, visiblePending(runtime, asUser), asUser),
+    events: actions.filter((a) => a.seq > watermark).map((a) => redactAction(runtime, a, asUser)),
+    latest: actions.length - 1,
+    pendingVersion: runtime.pendingVersion,
+    fullLedger: full,
+  };
+}
 
 // API tokens: tokenHash -> username, and username -> tokenHash (issuing a
 // new token for a username revokes the old one). Hashes only — the
@@ -162,24 +209,22 @@ const server = http.createServer(async (req, res) => {
     }
 
     // --- GET /api/tables — table directory (summaries, for the GM CLI) -------
+    // Served from the stamps (refreshed after every mutation), exactly
+    // like the Worker's D1-backed directory; the shape is unchanged.
     if (req.method === 'GET' && url.pathname === '/api/tables') {
       const pinned = pinActor(authUser, url.searchParams.get('as'));
       if (!pinned.ok) return sendJson(res, 403, { error: pinned.error });
-      const list = [...tables.entries()].map(([tableId, t]) => {
-        const s = summarize(t.runtime, pinned.username);
+      const list = [...tables.keys()].map((tableId) => {
+        const s = stampFor(tableId);
         return {
           tableId,
           setupId: s.setupId,
           setupName: s.setupName,
           gmMode: s.gmMode,
           gmUsername: s.gmUsername,
-          players: s.seats.filter((x) => x.username).map((x) => x.username),
-          currentTurn: s.markers.current_turn ?? null,
-          openEntry: s.ledger.openEntry,
-          // The summary's viewer-independent count of turns awaiting
-          // the GM — NOT s.pending.length: that list is filtered to
-          // what THIS reader may see, so it read 0 for everyone but
-          // the GM while a turn genuinely waited.
+          players: s.players,
+          currentTurn: s.currentTurn,
+          openEntry: s.openEntry,
           pendingCount: s.pendingCount,
           lastActivityAt: s.lastActivityAt,
         };
@@ -212,10 +257,11 @@ const server = http.createServer(async (req, res) => {
         : null;
       const tableId = newTableId();
       tables.set(tableId, { setup, runtime: createRuntime(setup, tableId, config) });
+      refreshStamp(tableId);
       return sendJson(res, 201, { tableId });
     }
 
-    const tableMatch = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|submit-turn|approve-turn|reject-turn|undo|roll))?$/);
+    const tableMatch = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|sync|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|undo|roll))?$/);
     if (tableMatch) {
       const [, tableId, , sub] = tableMatch;
       const table = tables.get(tableId);
@@ -227,6 +273,7 @@ const server = http.createServer(async (req, res) => {
       // a table that does not exist already 404'd above.
       if (req.method === 'DELETE' && !sub) {
         tables.delete(tableId);
+        stamps.delete(tableId);
         return sendJson(res, 200, { deleted: tableId });
       }
       const { runtime } = table;
@@ -240,6 +287,34 @@ const server = http.createServer(async (req, res) => {
       // --- GET /api/tables/:id — current state (stored, never folded) -------
       if (req.method === 'GET' && !sub) {
         return sendJson(res, 200, summarize(runtime, asUser));
+      }
+      // --- GET /api/tables/:id/sync — the client's combined poll read -------
+      // ?since=<eventCount>&pv=<pendingVersion>&user=<name>. The stamp
+      // answers the no-change case (a submission moves only the pending
+      // version, so both counters must match); anything else returns
+      // the combined payload (see syncPayload above).
+      if (req.method === 'GET' && sub === 'sync') {
+        const pinnedSync = pinActor(authUser, url.searchParams.get('user') ?? url.searchParams.get('as'));
+        if (!pinnedSync.ok) return sendJson(res, 403, { error: pinnedSync.error });
+        const sinceRaw = url.searchParams.get('since');
+        const since = sinceRaw === null ? NaN : Number(sinceRaw);
+        const pvRaw = url.searchParams.get('pv');
+        const pv = pvRaw === null ? null : Number(pvRaw);
+        const stamp = stampFor(tableId);
+        if (
+          stamp &&
+          Number.isFinite(since) &&
+          since >= 0 &&
+          stamp.eventCount === since &&
+          (pv === null || stamp.pendingVersion === pv)
+        ) {
+          return sendJson(res, 200, {
+            changed: false,
+            eventCount: stamp.eventCount,
+            pendingVersion: stamp.pendingVersion,
+          });
+        }
+        return sendJson(res, 200, syncPayload(runtime, since, pinnedSync.username));
       }
       // --- GET /api/tables/:id/ledger — per-turn entries (+ visible pending) -
       // ?since=<actionSeq> asks for the incremental read (changed entries
@@ -270,6 +345,7 @@ const server = http.createServer(async (req, res) => {
         body.actor = pinned.username;
         const result = appendAction(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
+        if (!result.duplicate) refreshStamp(tableId);
         return sendJson(res, 200, {
           seq: result.seq,
           entrySeq: result.entrySeq,
@@ -289,6 +365,7 @@ const server = http.createServer(async (req, res) => {
         if (pinned.username) body.actor = pinned.username;
         const result = submitTurnBatch(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
+        if (!result.duplicate) refreshStamp(tableId);
         return sendJson(res, 200, { pendingId: result.pendingId, duplicate: !!result.duplicate });
       }
       // --- POST /api/tables/:id/end-turn — close the open ledger entry -------
@@ -300,6 +377,7 @@ const server = http.createServer(async (req, res) => {
         if (pinned.username) body.actor = pinned.username;
         const result = endTurn(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
+        if (!result.duplicate) refreshStamp(tableId);
         return sendJson(res, 200, {
           closedEntrySeq: result.closedEntrySeq,
           closedPendingId: result.closedPendingId || null,
@@ -314,6 +392,7 @@ const server = http.createServer(async (req, res) => {
         if (pinned.username) body.actor = pinned.username;
         const result = approveTurn(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
+        refreshStamp(tableId);
         return sendJson(res, 200, {
           approvedEntrySeq: result.approvedEntrySeq,
           approvedPendingId: result.approvedPendingId,
@@ -328,7 +407,37 @@ const server = http.createServer(async (req, res) => {
         if (pinned.username) body.actor = pinned.username;
         const result = rejectTurn(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
+        refreshStamp(tableId);
         return sendJson(res, 200, { rejectedPendingId: result.rejectedPendingId, duplicate: !!result.duplicate });
+      }
+      // --- GET /api/tables/:id/gm-context — the single-trip ruling read -----
+      // State summary + the pending turn awaiting a ruling + the
+      // eventCount a ruling plan must be based on (engine gmContext).
+      if (req.method === 'GET' && sub === 'gm-context') {
+        return sendJson(res, 200, gmContext(runtime, asUser));
+      }
+      // --- POST /api/tables/:id/gm-rule — the single-trip ruling write ------
+      // One plan (verdict + bookkeeping movements + final say + end of
+      // the GM turn), stale-guarded by baseEventCount and applied
+      // atomically (engine gmRule).
+      if (req.method === 'POST' && sub === 'gm-rule') {
+        const body = await readJsonBody(req);
+        const pinned = pinActor(authUser, body.actor);
+        if (!pinned.ok) return sendJson(res, 403, { error: pinned.error });
+        if (pinned.username) body.actor = pinned.username;
+        const result = gmRule(runtime, body);
+        if (!result.ok) return sendJson(res, 400, { error: result.error });
+        if (!result.duplicate) refreshStamp(tableId);
+        return sendJson(res, 200, {
+          verdict: result.verdict,
+          pendingId: result.pendingId,
+          approvedEntrySeq: result.approvedEntrySeq,
+          rejectedPendingId: result.rejectedPendingId,
+          closedEntrySeq: result.closedEntrySeq,
+          eventCount: result.eventCount,
+          duplicate: !!result.duplicate,
+          state: result.state,
+        });
       }
       // --- POST /api/tables/:id/undo — revert the most recent entry ----------
       if (req.method === 'POST' && sub === 'undo') {
@@ -338,6 +447,7 @@ const server = http.createServer(async (req, res) => {
         if (pinned.username) body.actor = pinned.username;
         const result = undoLastEntry(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
+        refreshStamp(tableId);
         return sendJson(res, 200, { revertedEntrySeq: result.revertedEntrySeq });
       }
       // --- POST /api/tables/:id/roll — roll the dice in a zone --------------
@@ -367,6 +477,7 @@ const server = http.createServer(async (req, res) => {
               idempotencyKey: body.idempotencyKey || null,
             });
         if (!result.ok) return sendJson(res, 400, { error: result.error });
+        if (!result.duplicate) refreshStamp(tableId);
         return sendJson(res, 200, {
           seq: result.seq != null ? result.seq : null,
           entrySeq: result.entrySeq != null ? result.entrySeq : null,
