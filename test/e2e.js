@@ -31,6 +31,7 @@
 //   BGS_BASE_URL=http://127.0.0.1:18799 node test/e2e.js
 
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { replayEntry } from '../shared/engine.js';
@@ -475,11 +476,31 @@ try {
     'public state is untouched by the pending turn (no piece, supply intact)');
   assert(gstate.pending.length === 0, 'an anonymous read sees no pending entries');
   gentries = await getLedger(tg);
-  assert(gentries.every((e) => e.admin || e.actor !== 'ivan'),
-    'the public ledger has no ivan turn entry yet (only his admin claim)');
+  assert(gentries.every((e) => e.admin || e.actor !== 'ivan' ||
+    (e.actions.length === 1 && e.actions[0].type === 'annotation')),
+    'the public ledger has no ivan turn entry yet (only his admin claim and the submission note)');
   const feedG = await getEvents(tg);
   assert(!feedG.events.some((a) => a.type === 'piece_spawned'),
     'the public events feed carries no pending actions');
+
+  // The submission itself IS public, immediately: a standalone ledger
+  // note — "<name> submitted a move", signal 'turn_submitted' — naming
+  // only the submitter (none of the turn's actions), visible to
+  // everyone at the table while the turn itself stays invisible
+  // pending the GM's ruling.
+  const noteOf = (entries) => entries.find((e) =>
+    e.actions.length === 1 && e.actions[0].type === 'annotation' &&
+    e.actions[0].payload && e.actions[0].payload.signal === 'turn_submitted');
+  const subNote = noteOf(gentries);
+  assert(subNote && subNote.actor === 'ivan' && subNote.open === false &&
+    subNote.actions[0].text === 'ivan submitted a move' &&
+    subNote.actions[0].actor === 'ivan',
+    'the submission appends a public ledger note: "ivan submitted a move" (signal turn_submitted)');
+  assert(!!noteOf(await getLedger(tg, 'ivan')) && !!noteOf(await getLedger(tg, 'henry')),
+    'the submission note reads the same for the submitter and the opponent');
+  assert(feedG.events.some((a) => a.type === 'annotation' &&
+    a.payload && a.payload.signal === 'turn_submitted'),
+    'the events feed carries the submission note at once');
 
   const ivanView = await getState(tg, 'ivan');
   assert(ivanView.pending.length === 1 && ivanView.pending[0].actions.length === 2,
@@ -523,6 +544,9 @@ try {
     'ivan can see his rejected turn and the GM\'s reason');
   assert(rejected.actions.some((a) => a.type === 'annotation' && a.actor === 'gina'),
     'the reason is recorded as a GM annotation inside the rejected entry');
+  assert((await getLedger(tg)).some((e) => e.seq === subNote.seq &&
+    e.actions[0].text === 'ivan submitted a move'),
+    'the submission note survives the rejection unchanged (it records that a submission happened)');
 
   // ivan plays again; the GM approves and the turn lands publicly.
   r = await submitTurn(tg, 'ivan', [{ type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 4 } } }], 'ivan-batch-2');
@@ -549,6 +573,18 @@ try {
   const ginaAfter = await getState(tg, 'gina');
   assert(ginaAfter.pending.every((p) => p.id !== pending2),
     'the approved entry leaves the pending list');
+  {
+    // Both submissions announced themselves; both notes survive the
+    // approval, and the second note precedes the turn it announced.
+    const notes = gentries.filter((e) =>
+      e.actions.length === 1 && e.actions[0].type === 'annotation' &&
+      e.actions[0].payload && e.actions[0].payload.signal === 'turn_submitted');
+    assert(notes.length === 2 && notes.every((e) => e.actor === 'ivan' &&
+      e.actions[0].text === 'ivan submitted a move'),
+      'each submission left its own public note; both survive the approval');
+    assert(notes[1].seq < approvedEntry.seq,
+      'the second submission note precedes the approved turn it announced');
+  }
 
   // The GM's own movements and markers are rulings: they land immediately.
   r = await send(tg, 'piece_moved', 'gina', { pieceId: landed[0].id, to: { component: 'board', cell: 8 } });
@@ -684,7 +720,7 @@ try {
     'GET /api/tables lists the GM table with its GM username');
   const listedTg2 = r.data.tables.find((x) => x.tableId === tg2);
   assert(listedTg2 && 'currentTurn' in listedTg2 && typeof listedTg2.lastActivityAt === 'number',
-    'the directory row carries currentTurn and lastActivityAt (the menu\'s in-progress list)');
+    'the directory row carries currentTurn and lastActivityAt (what the Games list sorts by)');
 
   // Phase 2 pages: creation moved to its own page (create.js is the one
   // home of the create call + setup picker), the name gate is its own
@@ -783,6 +819,26 @@ try {
   assert(styleCss.includes('.toast'),
     'the served stylesheet carries the toast styles');
 
+  // --- GM section accordion: served wiring --------------------------------------
+  // The Game master block is an accordion, shrunk by default (Tyler,
+  // 15 Dec 2026): the static markup itself must start collapsed (body
+  // hidden, aria-expanded=false), and app.js must drive it through the
+  // pure accordion state so the choice survives poll re-renders. The
+  // state rules themselves are pinned in test/accordion.test.js.
+  assert(homePage.text.includes('id="gm-toggle"') && homePage.text.includes('aria-expanded="false"'),
+    'the table page carries the GM accordion header, collapsed by default');
+  assert(homePage.text.includes('id="gm-body" hidden'),
+    'the GM accordion body starts hidden in the served markup');
+  assert(servedApp.includes("from './accordion.js'") && servedApp.includes('gmAccordion'),
+    'the served front end drives the GM section through the accordion state');
+  const accordionRes = await fetch(BASE + '/accordion.js');
+  assert(accordionRes.status === 200, 'the accordion module is served');
+  const accordionJs = await accordionRes.text();
+  assert(accordionJs.includes('createAccordion') && accordionJs.includes('applyAccordion'),
+    'the served accordion module carries the state + apply helpers');
+  assert(styleCss.includes('.accordion-toggle'),
+    'the served stylesheet carries the accordion header styles');
+
   // --- regression: GM rulings are durable; play waits on the GM --------------
   // The 14 Dec 2026 incident on the live table (Tyler vs Janelle, GM Muse):
   // the GM approved Tyler's turn, annotated it and passed play to Janelle;
@@ -832,6 +888,12 @@ try {
   const regJp = regJanelleView.pending.find((p) => p.id === regJanellePending);
   assert(regJp && regJp.prevState.eventCount === countAfterRuling && regJp.prevState.markers.current_turn === 'Janelle',
     'incident replay: Janelle\'s batch folded over the post-approval state (the incident\'s starting point)');
+  // Her submission also announced itself in the ledger (the public
+  // turn_submitted note), so the counts the undo attempts below must
+  // preserve are taken now, after it — not at the ruling.
+  const g3PostSubmit = await getState(tg3);
+  const countAfterSubmit = g3PostSubmit.ledger.actionCount;
+  const entriesAfterSubmit = g3PostSubmit.ledger.entryCount;
 
   // Defect A: no player undo can touch the GM's ruling entry.
   r = await req('POST', `/api/tables/${tg3}/undo`, { actor: 'Janelle' });
@@ -842,7 +904,7 @@ try {
   r = await req('POST', `/api/tables/${tg3}/undo`, {});
   assert(r.status === 400, 'an actor-less undo is refused at a GM table');
   g3state = await getState(tg3);
-  assert(g3state.ledger.actionCount === countAfterRuling && g3state.ledger.entryCount === entriesAfterRuling,
+  assert(g3state.ledger.actionCount === countAfterSubmit && g3state.ledger.entryCount === entriesAfterSubmit,
     'the GM approval entry is still in the ledger after the undo attempts');
   assert(g3state.markers.current_turn === 'Janelle',
     'the turn marker still names Janelle — no silent reversion');
@@ -1031,6 +1093,80 @@ try {
   assert(spState.seats.length === 2 && spState.seats.every((s) => !s.claimedBy),
     'splendor table seats two players, unclaimed');
 
+  // === Creation-time shuffle (Splendor + Ninety-nine declare it) ============
+  // The setup files' baked orders are deterministic (fixtures and the
+  // gallery rely on them), but every deck declares `shuffle: true` —
+  // Splendor's three tier decks AND its noble deck (which three nobles
+  // a game draws is part of the setup), and the Ninety-nine pack — so
+  // each NEW table re-randomises them at creation: different slot
+  // cards, different deck order, different nobles, different hands,
+  // with the full sets still present exactly once.
+  assert(spc['deck-1'].shuffle === true && spc['deck-2'].shuffle === true &&
+    spc['deck-3'].shuffle === true && spc['noble-deck'].shuffle === true,
+    'splendor tier decks and the noble deck declare shuffle: true');
+  {
+    const cardKey = (p) => canon({
+      kind: p.kind, label: p.label, bonus: p.bonus, points: p.points, cost: p.cost, tier: p.tier,
+    });
+    const fileSetup = JSON.parse(
+      fs.readFileSync(path.join(appRoot, 'setups', 'splendor.json'), 'utf8'));
+    const tierSig = (st, tier) => {
+      const comps = Object.fromEntries(st.components.map((c) => [c.id, c]));
+      const pieces = Object.values(st.pieces);
+      const slots = [1, 2, 3, 4].map((n) =>
+        pieces.find((p) => p.location.component === `tier-${tier}-slot-${n}`));
+      return [...slots.map(cardKey), ...comps[`deck-${tier}`].pieces.map(cardKey)];
+    };
+    r = await req('POST', '/api/tables', { setupId: 'splendor' });
+    assert(r.status === 201, 'second splendor table created for the shuffle check');
+    const sp2State = await getState(r.data.tableId);
+    for (const tier of [1, 2, 3]) {
+      assert(tierSig(spState, tier).join() !== tierSig(sp2State, tier).join(),
+        `splendor shuffle: tier ${tier} deals a different order on a new table`);
+      const want = fileSetup.events.find(
+        (e) => e.type === 'component_added' && e.payload.component.id === `deck-${tier}`
+      ).payload.component.pieces.map(cardKey).sort();
+      assert(canon(tierSig(spState, tier).slice().sort()) === canon(want) &&
+        canon(tierSig(sp2State, tier).slice().sort()) === canon(want),
+        `splendor shuffle: tier ${tier} still holds the full deck exactly once on both tables`);
+    }
+    const nobleKey = (p) => canon({ kind: p.kind, label: p.label, points: p.points, cost: p.cost });
+    const nobleSig = (st) => {
+      const comps = Object.fromEntries(st.components.map((c) => [c.id, c]));
+      const dealt = Object.values(st.pieces)
+        .filter((p) => p.location.component === 'nobles')
+        .sort((a, b) => a.location.x - b.location.x);
+      return [...dealt, ...comps['noble-deck'].pieces].map(nobleKey);
+    };
+    assert(nobleSig(spState).join() !== nobleSig(sp2State).join(),
+      'splendor shuffle: the noble draw differs on a new table (set, order, or stack)');
+    const nobleWant = fileSetup.events.find(
+      (e) => e.type === 'component_added' && e.payload.component.id === 'noble-deck'
+    ).payload.component.pieces.map(nobleKey).sort();
+    assert(canon(nobleSig(spState).slice().sort()) === canon(nobleWant) &&
+      canon(nobleSig(sp2State).slice().sort()) === canon(nobleWant),
+      'splendor shuffle: both tables hold the full pool of ten nobles exactly once');
+    const nnSig = (st) => Object.values(st.pieces)
+      .map((p) => `${p.location.component}:${p.label}`).join('|');
+    const nnFile = JSON.parse(
+      fs.readFileSync(path.join(appRoot, 'setups', 'ninety-nine.json'), 'utf8'));
+    const nnPack = nnFile.events.find(
+      (e) => e.type === 'component_added' && e.payload.component.id === 'deck'
+    ).payload.component.pieces.map((p) => p.label).sort();
+    // Hands are private areas: only a full reader can compare deals,
+    // so these two tables are GM-run and read back as their GM.
+    const nnGm = { setupId: 'ninety-nine', gm: true, gmUsername: 'shuffle-gm' };
+    const nnAState = await getState(
+      (await req('POST', '/api/tables', nnGm)).data.tableId, 'shuffle-gm');
+    const nnBState = await getState(
+      (await req('POST', '/api/tables', nnGm)).data.tableId, 'shuffle-gm');
+    assert(nnSig(nnAState) !== nnSig(nnBState),
+      'ninety-nine shuffle: two tables deal different hands');
+    assert(canon(Object.values(nnAState.pieces).map((p) => p.label).sort()) === canon(nnPack) &&
+      canon(Object.values(nnBState.pieces).map((p) => p.label).sort()) === canon(nnPack),
+      'ninety-nine shuffle: both tables hold the full 36-card pack exactly once');
+  }
+
   // === Ninety-nine (classic deck; 3-player + 2-player dummy) ================
   assert(registryIds.includes('ninety-nine') && registryIds.includes('ninety-nine-dummy'),
     'registry contains both Ninety-nine setups');
@@ -1214,6 +1350,96 @@ try {
     'the dummy hand is public: full faces for any reader');
   assert(handOf(ndPublic, 'p2-hand').every((p) => p.hidden),
     'an unclaimed seat\'s hand is hidden from everyone (no holder, no view)');
+
+  // === Ninety-nine bids: private until the end-of-deal reveal ==============
+  // Tyler, 15 Dec 2026: bids must be hidden until the end of the round.
+  // Bid zones now declare `private` like the hands (setup data only —
+  // the generic mechanism): the bidder and the GM read the faces,
+  // opponents and spectators read stubs. The dummy's bid zone names a
+  // holder no player can claim ('dummy' — the dummy holds no seat), so
+  // only the GM reads it. At the end of the deal the GM moves every bid
+  // into the public Revealed bids zone, where everyone can read them;
+  // both briefs carry that procedure.
+  assert(nnc['p1-bid'].private === 'P1' && nnc['p2-bid'].private === 'P2' &&
+    nnc['p3-bid'].private === 'P3' &&
+    nnc['revealed-bids'] && !('private' in nnc['revealed-bids']) &&
+    nnc['revealed-bids'].at && nnc['revealed-bids'].at.x === 10,
+    'ninety-nine bid zones are private to their seats; the Revealed bids zone is public and placed');
+  assert(nnc['p1-bid'].at.w === 6 && nnc['revealed-bids'].at.w === 6 && nnc['trick'].at.w === 6,
+    'bid, trick and reveal slots are 6 units wide — three cards fan side by side at full spread, never a pile (Tyler, 15 Dec 2026)');
+  {
+    const ndc3 = Object.fromEntries(ndState.components.map((c) => [c.id, c]));
+    assert(ndc3['p1-bid'].private === 'P1' && ndc3['p2-bid'].private === 'P2' &&
+      ndc3['dummy-bid'].private === 'dummy' && !!ndc3['revealed-bids'],
+      'the dummy game: live players\' bid zones are private to their seats; the dummy\'s names a holder no player can claim');
+  }
+  assert(nnEntry.brief.includes('Revealed bids zone') && nnEntry.brief.includes('private area') &&
+    nnDummyEntry.brief.includes('Revealed bids zone') && nnDummyEntry.brief.includes('hidden from both live players'),
+    'both Ninety-nine briefs carry the private bids and the end-of-deal reveal into the Revealed bids zone');
+  {
+    // Tyler sets his bid on the open table: three cards, hand → bid zone.
+    const tyBid = handOf(await getState(nn, 'Tyler'), 'p1-hand').slice(0, 3);
+    for (const c of tyBid) {
+      await send(nn, 'piece_moved', 'Tyler', { pieceId: c.id, to: { component: 'p1-bid' } });
+    }
+    const bidForJanelle = handOf(await getState(nn, 'Janelle'), 'p1-bid');
+    assert(bidForJanelle.length === 3 &&
+      bidForJanelle.every((p) => p.hidden === true && !('rank' in p) && !('suit' in p)),
+      'an opponent reads only face-down stubs for a placed bid (3 cards, no faces)');
+    const bidForTyler = handOf(await getState(nn, 'Tyler'), 'p1-bid');
+    assert(bidForTyler.length === 3 &&
+      bidForTyler.every((p) => typeof p.rank === 'string' && !p.hidden),
+      'the bidder reads their own bid-cards in full');
+    assert(handOf(await getState(nn), 'p1-bid').every((p) => p.hidden),
+      'a spectator reads stubs for the bid too');
+    {
+      const jJson = JSON.stringify(await getState(nn, 'Janelle'));
+      assert(tyBid.every((p) => !jJson.includes(p.label)),
+        'no bid-card label appears anywhere in the opponent\'s state payload');
+    }
+    // End of the deal: the bid moves into the public reveal zone.
+    for (const c of tyBid) {
+      await send(nn, 'piece_moved', 'Tyler', { pieceId: c.id, to: { component: 'revealed-bids' } });
+    }
+    const revealed = handOf(await getState(nn, 'Janelle'), 'revealed-bids');
+    assert(revealed.length === 3 &&
+      revealed.every((p) => typeof p.rank === 'string' && !p.hidden) &&
+      tyBid.every((p) => revealed.some((q) => q.id === p.id && q.label === p.label)),
+      'after the bid is moved into the Revealed bids zone, everyone can read it');
+  }
+  {
+    // The dummy game: the deal itself places the dummy's bid — hidden
+    // from both live players, readable by the GM, revealed openly.
+    r = await req('POST', '/api/tables', { setupId: 'ninety-nine-dummy' });
+    const ndBidTable = r.data.tableId;
+    await send(ndBidTable, 'seat_claimed', 'Tyler', { seat: 'P1', username: 'Tyler' });
+    await send(ndBidTable, 'seat_claimed', 'Janelle', { seat: 'P2', username: 'Janelle' });
+    const dummyBidForTyler = handOf(await getState(ndBidTable, 'Tyler'), 'dummy-bid');
+    assert(dummyBidForTyler.length === 3 && dummyBidForTyler.every((p) => p.hidden),
+      'the dummy\'s bid is hidden from Player 1 (stubs only)');
+    assert(handOf(await getState(ndBidTable, 'Janelle'), 'dummy-bid').every((p) => p.hidden),
+      'the dummy\'s bid is hidden from Player 2 too');
+    const tyDummyBid = handOf(await getState(ndBidTable, 'Tyler'), 'p1-hand').slice(0, 3);
+    for (const c of tyDummyBid) {
+      await send(ndBidTable, 'piece_moved', 'Tyler', { pieceId: c.id, to: { component: 'p1-bid' } });
+    }
+    assert(handOf(await getState(ndBidTable, 'Janelle'), 'p1-bid').length === 3 &&
+      handOf(await getState(ndBidTable, 'Janelle'), 'p1-bid').every((p) => p.hidden),
+      'in the dummy game a placed bid is hidden from the other live player');
+    r = await req('POST', '/api/tables', { setupId: 'ninety-nine-dummy', gm: true, gmUsername: 'DummyGM' });
+    assert(handOf(await getState(r.data.tableId, 'DummyGM'), 'dummy-bid').length === 3 &&
+      handOf(await getState(r.data.tableId, 'DummyGM'), 'dummy-bid')
+        .every((p) => typeof p.rank === 'string' && !p.hidden),
+      'the GM reads the dummy\'s bid in full');
+    for (const stub of dummyBidForTyler) {
+      await send(ndBidTable, 'piece_moved', 'Tyler', { pieceId: stub.id, to: { component: 'revealed-bids' } });
+    }
+    const dummyRevealed = handOf(await getState(ndBidTable, 'Janelle'), 'revealed-bids');
+    assert(dummyRevealed.length === 3 &&
+      dummyRevealed.every((p) => typeof p.rank === 'string' && !p.hidden) &&
+      dummyBidForTyler.every((s) => dummyRevealed.some((q) => q.id === s.id)),
+      'the dummy\'s bid, moved into the Revealed bids zone, is readable by everyone');
+  }
 
   // Stack draws deal distinct cards and decrement; returning restores.
   const draw1 = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'deck-1', to: { component: 'p1-reserved' } });
@@ -1409,6 +1635,48 @@ try {
       'the state summary itself carries the viewer-independent pendingCount beside the filtered list');
   }
 
+  // === Table deletion (the Games page's tidy-up) ==============================
+  // DELETE /api/tables/:id removes a table entirely: directory row,
+  // stored state, every read. Explicit DELETE only; a missing table is
+  // a clean 404, and other tables are untouched.
+  {
+    const dirIds = async () =>
+      ((await req('GET', '/api/tables')).data.tables || []).map((t) => t.tableId);
+    r = await req('POST', '/api/tables', { setupId: 'tic-tac-toe' });
+    assert(r.status === 201, 'a scratch table is created for the deletion check');
+    const delId = r.data.tableId;
+    assert((await dirIds()).includes(delId), 'the scratch table is in the directory before deletion');
+    r = await req('DELETE', `/api/tables/${delId}`);
+    assert(r.status === 200 && r.data.deleted === delId, 'DELETE removes the table');
+    assert(!(await dirIds()).includes(delId), 'the deleted table is gone from the directory');
+    r = await req('GET', `/api/tables/${delId}`);
+    assert(r.status === 404, 'a direct read of the deleted table 404s');
+    r = await req('DELETE', `/api/tables/${delId}`);
+    assert(r.status === 404, 'deleting the same table again is a clean 404, not a crash');
+    r = await req('DELETE', '/api/tables/t-never-existed');
+    assert(r.status === 404, 'deleting a table that never existed is a clean 404');
+    assert((await dirIds()).includes(sp), 'other tables are untouched by the deletion');
+  }
+
+  // === Games page: served wiring ==============================================
+  // The games list lives on its own page now (it outgrew the
+  // hamburger): the page is served, sorts through the pure helper and
+  // deletes through the endpoint; the menu only links to it.
+  {
+    const gamesRes = await reqText('/games.html');
+    assert(gamesRes.status === 200 && gamesRes.text.includes('<title>Games') &&
+      gamesRes.text.includes('games.js'),
+      'the Games page is served with its script');
+    const gamesJs = await (await fetch(BASE + '/games.js')).text();
+    assert(gamesJs.includes("from './gameslist.js'") && gamesJs.includes('sortTables') &&
+      gamesJs.includes("api('DELETE'"),
+      'the Games page sorts through the shared helper and deletes through the endpoint');
+    assert(homePage.text.includes('href="/games.html"') && !homePage.text.includes('menu-tables'),
+      'the hamburger links to the Games page and no longer embeds the tables list');
+    assert(!servedApp.includes('menu-tables'),
+      'the served front end no longer fetches or renders a tables list into the menu');
+  }
+
   // === Seat-name labels =======================================================
   // A component may declare the seat it belongs to (`seat: '<seatId>'` —
   // config data; a private area's `private` names its seat the same
@@ -1500,6 +1768,367 @@ try {
     },
   });
   assert(r.status === 400, 'a board surface without a positive size is rejected at setup');
+
+  // --- dice: the Yahtzee setup, the roll endpoint, undo transparency ------------
+  // The acceptance test for dice support, in its physical form: five
+  // d6 start in the Dice cup; a roll is made by the SERVER (POST /roll
+  // names only the zone) and DUMPS the cup's dice into the Dice tray
+  // as it re-faces them — one standalone ledger entry. Keepers move
+  // from the tray to the one shared held zone (which declares
+  // roll: false — no rerolling the keepers in place); rerolls are
+  // made from the tray itself, on the dice remaining in it. And —
+  // Tyler's transparency rule — a roll can be undone like anything
+  // else, but the undo leaves a permanent note naming the results
+  // that were reverted; undoing a whole turn never touches a roll.
+  const setupsList = (await req('GET', '/api/setups')).data.setups;
+  const yzSetup = setupsList.find((s) => s.id === 'yahtzee');
+  assert(yzSetup && yzSetup.name === 'Yahtzee' && typeof yzSetup.brief === 'string' && yzSetup.brief.includes('THREE'),
+    'the setup registry carries Yahtzee with its GM brief (the three-roll turn structure)');
+  const roll = (tableId, actor, zone, key, pieceIds) =>
+    req('POST', `/api/tables/${tableId}/roll`, {
+      actor, zone,
+      idempotencyKey: key || `roll-${Math.random().toString(36).slice(2)}`,
+      ...(pieceIds ? { pieceIds } : {}),
+    });
+  const diceOf = (st, zone) =>
+    Object.values(st.pieces).filter((p) => p.location.component === zone && Array.isArray(p.faces));
+
+  const createdYz = await req('POST', '/api/tables', { setupId: 'yahtzee' });
+  assert(createdYz.status === 201 && createdYz.data.tableId, 'Yahtzee table created');
+  const yz = createdYz.data.tableId;
+  let yzState = await getState(yz);
+  assert(diceOf(yzState, 'cup').length === 5 && diceOf(yzState, 'cup').every((p) => p.face === 0),
+    'five dice start in the Dice cup, each on its first face');
+  const yzCard = yzState.components.find((c) => c.id === 'scorecard');
+  assert(yzState.components.find((c) => c.id === 'dice-supply').remaining === 0 &&
+    yzCard && yzCard.kind === 'scorecard' && yzCard.rows.length === 15 &&
+    Object.keys(yzCard.cells).length === 0 &&
+    !yzState.components.some((c) => c.id === 'p1-score' || c.id === 'p2-score'),
+    'the dice supply is dealt out; scoring lives on the shared scorecard (15 rows, blank) — no score counters');
+  const yzCup = yzState.components.find((c) => c.id === 'cup');
+  assert(yzCup && yzCup.rollsInto === 'tray' &&
+    yzState.components.some((c) => c.id === 'tray' && c.kind === 'zone'),
+    'the cup declares its dump target: the Dice tray zone sits beside it');
+  const yzHeld = yzState.components.find((c) => c.id === 'held');
+  assert(yzHeld && yzHeld.kind === 'zone' && yzHeld.roll === false &&
+    !yzState.components.some((c) => c.id === 'p1-held' || c.id === 'p2-held'),
+    'ONE shared Held dice zone serves both players, declaring roll: false — no per-player held zones');
+
+  // The roll: server-generated, recorded, visible to a second viewer —
+  // and a DUMP: the dice land in the tray with their new faces.
+  const rollKey = 'yz-roll-1';
+  r = await roll(yz, 'Tyler', 'cup', rollKey);
+  assert(r.status === 200 && r.data.rolls.length === 5 &&
+    r.data.rolls.every((x) => x.face >= 0 && x.face <= 5 && x.label === String(x.face + 1)),
+    'POST /roll rolls all five cup dice and returns the server-generated results');
+  const rolledFaces = Object.fromEntries(r.data.rolls.map((x) => [x.pieceId, x.face]));
+  yzState = await getState(yz);
+  assert(diceOf(yzState, 'cup').length === 0 &&
+    diceOf(yzState, 'tray').length === 5 &&
+    diceOf(yzState, 'tray').every((p) => p.face === rolledFaces[p.id]),
+    'the roll dumped the cup: all five dice are in the tray showing exactly the faces the roll returned');
+  const yzViewer = await getState(yz, 'Matt');
+  assert(diceOf(yzViewer, 'tray').every((p) => p.face === rolledFaces[p.id]),
+    'a second viewer sees the dumped dice and their new faces');
+  let yzEntries = await getLedger(yz);
+  const rollEntry = yzEntries[yzEntries.length - 1];
+  assert(rollEntry.open === false && !rollEntry.admin && rollEntry.actions.length === 1 &&
+    rollEntry.actions[0].type === 'dice_rolled' &&
+    /^Tyler rolled 5 dice in Dice cup and dumped them into Dice tray: [1-6](, [1-6]){4}$/.test(rollEntry.actions[0].text),
+    'the roll is a standalone closed ledger entry with a readable line ("Tyler rolled 5 dice in Dice cup and dumped them into Dice tray: …")');
+  r = await roll(yz, 'Tyler', 'cup', rollKey);
+  assert(r.status === 200 && r.data.duplicate === true &&
+    (await getLedger(yz)).length === yzEntries.length,
+    'a retried roll (same idempotency key) returns the original roll — no re-roll, no new entry');
+
+  // Forgery: a client-posted dice_rolled is refused — results are never client-chosen.
+  const aDie = diceOf(yzState, 'tray')[0];
+  r = await send(yz, 'dice_rolled', 'Tyler', { zone: 'cup', rolls: [{ pieceId: aDie.id, face: 5 }] });
+  assert(r.status === 400 && (await getState(yz)).pieces[aDie.id].face === rolledFaces[aDie.id],
+    'posting a dice_rolled action directly is refused and changes nothing');
+
+  // Hold two dice out of the TRAY; the other three go back in the cup,
+  // and the next roll touches only the dice physically in the cup.
+  const heldDice = diceOf(yzState, 'tray').slice(0, 2);
+  for (const d of heldDice) {
+    r = await send(yz, 'piece_moved', 'Tyler', { pieceId: d.id, to: { component: 'held' } });
+    assert(r.status === 200, 'a die moves out of the tray into the held zone');
+  }
+  const heldFaces = Object.fromEntries(heldDice.map((d) => [d.id, rolledFaces[d.id]]));
+  r = await req('POST', `/api/tables/${yz}/end-turn`, { actor: 'Tyler' });
+  assert(r.status === 200, 'the holds are closed off with an end-turn');
+  yzState = await getState(yz);
+  for (const d of diceOf(yzState, 'tray')) {
+    r = await send(yz, 'piece_moved', 'Tyler', { pieceId: d.id, to: { component: 'cup' } });
+    assert(r.status === 200, 'a die goes back into the cup for the next roll');
+  }
+  r = await req('POST', `/api/tables/${yz}/end-turn`, { actor: 'Tyler' });
+  assert(r.status === 200, 'the returns are closed off with an end-turn, so the coming roll is the latest entry');
+  r = await roll(yz, 'Tyler', 'cup');
+  assert(r.status === 200 && r.data.rolls.length === 3, 'the second roll rolls only the three dice put back in the cup');
+  yzState = await getState(yz);
+  assert(heldDice.every((d) => yzState.pieces[d.id].face === heldFaces[d.id] &&
+    yzState.pieces[d.id].location.component === 'held'),
+    'the held dice are untouched by the cup roll — faces and place alike');
+  assert(diceOf(yzState, 'tray').length === 3 && diceOf(yzState, 'cup').length === 0,
+    'the second roll dumped its three dice into the tray again');
+  const secondRollText = (await getLedger(yz)).at(-1).actions[0].text;
+  r = await roll(yz, 'Tyler', 'held');
+  assert(r.status === 400, 'rolling the held zone is refused while it holds dice — it declares roll: false, so keepers are never rerolled in place');
+
+  // Undo transparency: the roll CAN be undone (the dice return to the
+  // cup with their previous faces), but the ledger permanently shows
+  // what was reverted.
+  r = await req('POST', `/api/tables/${yz}/undo`, { actor: 'Tyler' });
+  assert(r.status === 200, 'the roll can be undone like any other entry');
+  yzState = await getState(yz);
+  assert(diceOf(yzState, 'cup').length === 3 &&
+    diceOf(yzState, 'cup').every((p) => p.face === rolledFaces[p.id]) &&
+    diceOf(yzState, 'tray').length === 0,
+    'undoing the roll returns the dice to the cup with the faces the first roll left');
+  yzEntries = await getLedger(yz);
+  const trace = yzEntries[yzEntries.length - 1];
+  assert(trace.actions.length === 1 && trace.actions[0].payload.signal === 'roll_undone' &&
+    trace.actions[0].text.includes('undid their roll in Dice cup') &&
+    trace.actions[0].text.includes(secondRollText.split(': ')[1]),
+    'the undo leaves a permanent trace note naming the results that were reverted');
+  const firstRollAfter = yzEntries.find((e) => e.seq === rollEntry.seq);
+  assert(firstRollAfter && canon(firstRollAfter) === canon(rollEntry),
+    'the first roll still stands in the ledger, unchanged');
+  r = await roll(yz, 'Tyler', 'cup');
+  assert(r.status === 200, 'rolling again after the undo works');
+  yzEntries = await getLedger(yz);
+  assert(yzEntries.at(-2).actions[0].payload.signal === 'roll_undone' &&
+    yzEntries.at(-1).actions[0].type === 'dice_rolled',
+    'roll → undo → re-roll reads in sequence: the trace, then the new roll — the pattern is obvious in the log');
+
+  // Sealed rolls over HTTP on a GM table (Tyler's turn-privacy rule):
+  // the player's roll is recorded by the server but SEALED — the
+  // roller and the GM see the faces, the other player sees nothing —
+  // until the turn is submitted and approved, when the roll
+  // materialises in the ledger with exactly the recorded faces.
+  const createdYzGm = await req('POST', '/api/tables', {
+    setupId: 'yahtzee', gm: true, gmUsername: 'Muse', brief: yzSetup.brief,
+  });
+  assert(createdYzGm.status === 201 && createdYzGm.data.tableId, 'GM Yahtzee table created');
+  const yzg = createdYzGm.data.tableId;
+  await send(yzg, 'seat_claimed', 'Tyler', { seat: 'P1', username: 'Tyler' });
+  await send(yzg, 'seat_claimed', 'Matt', { seat: 'P2', username: 'Matt' });
+  await send(yzg, 'marker_set', 'Muse', { key: 'current_turn', value: 'Tyler' });
+  const yzgCupIds = diceOf(await getState(yzg), 'cup').map((p) => p.id);
+  r = await roll(yzg, 'Tyler', 'cup', 'yzg-roll', yzgCupIds);
+  assert(r.status === 200 && r.data.sealed === true && r.data.rollId && r.data.rolls.length === 5,
+    'on a GM table a player roll SEALS: the server records it and returns the faces to the roller only');
+  const yzgRollId = r.data.rollId;
+  const yzgDie = r.data.rolls[0];
+  const yzgMattView = await getState(yzg, 'Matt');
+  assert(diceOf(yzgMattView, 'cup').length === 5 && diceOf(yzgMattView, 'cup').every((p) => p.face === 0) &&
+    !(yzgMattView.sealedRolls || []).some((x) => x.rollId === yzgRollId) &&
+    !(await getLedger(yzg, 'Matt')).some((e) => e.actions.some((a) => a.type === 'dice_rolled')),
+    "the other player sees NOTHING of the sealed roll — pre-turn table, no ledger entry, no record");
+  const yzgGmView = await getState(yzg, 'Muse');
+  assert((yzgGmView.sealedRolls || []).some((x) => x.rollId === yzgRollId &&
+      x.results.map((y) => y.face).join(',') === r.data.rolls.map((y) => y.face).join(',')),
+    'the GM\'s state read carries the sealed roll with its recorded faces');
+  r = await submitTurn(yzg, 'Tyler', [
+    { type: 'dice_rolled', payload: { rollRef: yzgRollId } },
+    { type: 'piece_moved', payload: { pieceId: yzgDie.pieceId, to: { component: 'held' } } },
+  ]);
+  assert(r.status === 200 && r.data.pendingId, 'the player submits the turn, spending the sealed roll by reference');
+  r = await req('POST', `/api/tables/${yzg}/approve-turn`, { actor: 'Muse', pendingId: r.data.pendingId });
+  assert(r.status === 200, 'the GM approves the turn');
+  const yzgEntries = await getLedger(yzg);
+  const yzgTurnEntry = yzgEntries.at(-1);
+  assert(yzgTurnEntry.actions[0].type === 'dice_rolled' &&
+    yzgTurnEntry.actions[0].payload.rolls.map((x) => x.face).join(',') ===
+      yzgGmView.sealedRolls.find((x) => x.rollId === yzgRollId).results.map((x) => x.face).join(','),
+    'on approval the roll materialises in the ledger in sequence, faces exactly as sealed');
+  const yzgState = await getState(yzg);
+  assert(yzgState.pieces[yzgDie.pieceId].location.component === 'held' &&
+    yzgState.pieces[yzgDie.pieceId].face === yzgDie.face,
+    'the approved turn lands whole: the held die shows its sealed face');
+  // The GM undoes the turn: the materialised roll reverts WITH it,
+  // the transparency trace names the reverted results, and the
+  // sealed record survives, still consumed.
+  r = await req('POST', `/api/tables/${yzg}/undo`, { actor: 'Muse' });
+  assert(r.status === 200, 'the GM undoes the approved turn');
+  const yzgAfterUndo = await getState(yzg, 'Muse');
+  assert(diceOf(yzgAfterUndo, 'cup').length === 5 && diceOf(yzgAfterUndo, 'cup').every((p) => p.face === 0),
+    'undoing the turn reverts the materialised roll with it — dice back in the cup, pre-roll faces');
+  assert((await getLedger(yzg)).at(-1).actions[0].payload.signal === 'roll_undone',
+    'the undo leaves the roll_undone trace naming the reverted results');
+  assert((yzgAfterUndo.sealedRolls || []).some((x) => x.rollId === yzgRollId && x.consumed === true),
+    'the sealed record survives the undo, still marked consumed');
+
+  // Private dice handling over HTTP: a player moving a DIE on a GM
+  // table posts ONE ordinary event and is refused — dice draft like
+  // every other piece; nothing lands until a turn is submitted and
+  // approved. A NON-die move posted the same way is refused too.
+  const yzgCupDie = Object.values(yzgAfterUndo.pieces).find(
+    (p) => p.location.component === 'cup' && Array.isArray(p.faces)
+  );
+  r = await send(yzg, 'piece_moved', 'Tyler', { pieceId: yzgCupDie.id, to: { component: 'held' } });
+  assert(r.status === 400,
+    'GM table: a player die move posted as one event is refused — it belongs in the turn draft');
+  r = await send(yzg, 'counter_changed', 'Tyler', { counterId: 'scorecard', delta: 1 });
+  assert(r.status === 400,
+    'GM table: a non-die movement posted one-at-a-time is refused the same way');
+
+  // A second turn on the same GM table, played the tray way: cup roll
+  // (the dump), two keepers into the shared held zone, and the reroll
+  // sealed FROM THE TRAY — the GM counts cup and tray rolls together
+  // toward the three. The whole turn reads correctly in the ledger.
+  const t2CupIds = diceOf(await getState(yzg), 'cup').map((p) => p.id);
+  r = await roll(yzg, 'Tyler', 'cup', 'yzg-roll-t2-1', t2CupIds);
+  assert(r.status === 200 && r.data.sealed === true && r.data.rolls.length === 5,
+    'second turn: the cup roll seals as before');
+  const t2Roll1 = r.data;
+  const t2Keepers = t2Roll1.rolls.slice(0, 2).map((x) => x.pieceId);
+  const t2Rest = t2Roll1.rolls.slice(2).map((x) => x.pieceId);
+  r = await roll(yzg, 'Tyler', 'tray', 'yzg-roll-t2-2', t2Rest);
+  assert(r.status === 200 && r.data.sealed === true && r.data.rolls.length === 3 && r.data.rollsInto == null,
+    'second turn: the reroll seals FROM THE TRAY — three dice, no dump target');
+  const t2Roll2 = r.data;
+  const t2Final = new Map();
+  for (const x of t2Roll1.rolls) if (t2Keepers.includes(x.pieceId)) t2Final.set(x.pieceId, x.face);
+  for (const x of t2Roll2.rolls) t2Final.set(x.pieceId, x.face);
+  const t2Chance = [...t2Final.values()].reduce((a, f) => a + f + 1, 0);
+  r = await submitTurn(yzg, 'Tyler', [
+    { type: 'dice_rolled', payload: { rollRef: t2Roll1.rollId } },
+    ...t2Keepers.map((id) => ({ type: 'piece_moved', payload: { pieceId: id, to: { component: 'held' } } })),
+    { type: 'dice_rolled', payload: { rollRef: t2Roll2.rollId } },
+    { type: 'scorecard_cell_set', payload: { scorecardId: 'scorecard', row: 'chance', seat: 'P1', text: String(t2Chance) } },
+  ]);
+  assert(r.status === 200 && r.data.pendingId, 'second turn: the whole turn submits — cup roll, holds, tray roll, score');
+  r = await req('POST', `/api/tables/${yzg}/approve-turn`, { actor: 'Muse', pendingId: r.data.pendingId });
+  assert(r.status === 200, 'second turn: the GM approves');
+  const t2Entry = (await getLedger(yzg)).at(-1);
+  const t2RollActions = t2Entry.actions.filter((a) => a.type === 'dice_rolled');
+  assert(t2RollActions.length === 2 && t2RollActions[0].payload.zone === 'cup' &&
+    t2RollActions[1].payload.zone === 'tray' && !('rollsInto' in t2RollActions[1].payload),
+    'the approved turn\'s ledger carries both rolls in sequence — the cup dump, then the tray reroll in place');
+  const t2State = await getState(yzg);
+  assert(t2Keepers.every((id) => t2State.pieces[id].location.component === 'held' && t2State.pieces[id].face === t2Final.get(id)) &&
+    t2Rest.every((id) => t2State.pieces[id].location.component === 'tray' && t2State.pieces[id].face === t2Final.get(id)) &&
+    t2State.components.find((c) => c.id === 'scorecard').cells.chance.P1 === String(t2Chance),
+    'the approved second turn lands whole: keepers held, tray dice on their reroll faces, Chance scored');
+
+  // The tray roll over HTTP on an OPEN table: after the cup dumps,
+  // the dice remaining in the tray reroll from the tray, in place.
+  const createdTray = await req('POST', '/api/tables', { setupId: 'yahtzee' });
+  const yt = createdTray.data.tableId;
+  r = await roll(yt, 'Tyler', 'cup');
+  assert(r.status === 200 && r.data.rolls.length === 5, 'tray-flow table: the cup roll dumps all five dice');
+  const ytTrayDice = diceOf(await getState(yt), 'tray');
+  for (const d of ytTrayDice.slice(0, 2)) {
+    r = await send(yt, 'piece_moved', 'Tyler', { pieceId: d.id, to: { component: 'held' } });
+    assert(r.status === 200, 'tray-flow table: a keeper moves into the shared held zone');
+  }
+  const ytHeldNow = await getState(yt);
+  const ytHeldFaces = Object.fromEntries(
+    ytTrayDice.slice(0, 2).map((d) => [d.id, ytHeldNow.pieces[d.id].face]));
+  r = await roll(yt, 'Tyler', 'tray');
+  assert(r.status === 200 && r.data.rolls.length === 3,
+    'the tray roll rerolls only the three dice remaining in the tray');
+  const ytState = await getState(yt);
+  assert(diceOf(ytState, 'tray').length === 3 && diceOf(ytState, 'cup').length === 0 &&
+    ytTrayDice.slice(0, 2).every((d) => ytState.pieces[d.id].location.component === 'held' &&
+      ytState.pieces[d.id].face === ytHeldFaces[d.id]),
+    'the tray roll is in place: tray dice re-faced where they lie, held keepers untouched');
+  const ytEntry = (await getLedger(yt)).at(-1);
+  assert(/^Tyler rolled 3 dice in Dice tray: /.test(ytEntry.actions[0].text) &&
+    !('rollsInto' in ytEntry.actions[0].payload),
+    'the tray roll\'s ledger line names the tray and carries no dump target');
+  r = await roll(yt, 'Tyler', 'held');
+  assert(r.status === 400, 'rolling the held zone over HTTP is refused — roll: false');
+
+  // --- scorecard: fill, GM approval, undo -----------------------------------------
+  // Scoring on the Yahtzee card. Open table: a cell edit lands at once
+  // for every viewer and reads in the ledger. GM table: the cell is
+  // part of the submitted turn — invisible until approved, reverted
+  // by undo.
+  const createdSc = await req('POST', '/api/tables', { setupId: 'yahtzee' });
+  const sc = createdSc.data.tableId;
+  r = await send(sc, 'scorecard_cell_set', 'Tyler', { scorecardId: 'scorecard', row: 'chance', seat: 'P1', text: '21' });
+  assert(r.status === 200, 'open table: a scorecard cell edit posts like any movement');
+  const scState = await getState(sc, 'Matt');
+  assert(scState.components.find((c) => c.id === 'scorecard').cells.chance.P1 === '21',
+    'a second viewer sees the filled cell');
+  const scLedger = await getLedger(sc);
+  assert(scLedger.at(-1).actions.at(-1).text === 'Tyler set "Chance" for Player 1 on Scorecard to "21"',
+    'the ledger records the cell edit with readable text');
+
+  const createdScGm = await req('POST', '/api/tables', {
+    setupId: 'yahtzee', gm: true, gmUsername: 'Muse', brief: yzSetup.brief,
+  });
+  const scg = createdScGm.data.tableId;
+  await send(scg, 'seat_claimed', 'Tyler', { seat: 'P1', username: 'Tyler' });
+  await send(scg, 'seat_claimed', 'Matt', { seat: 'P2', username: 'Matt' });
+  await send(scg, 'marker_set', 'Muse', { key: 'current_turn', value: 'Tyler' });
+  r = await roll(scg, 'Tyler', 'cup');
+  assert(r.status === 200 && r.data.sealed === true,
+    'GM scorecard table: the cup roll seals (private until a turn spends it) — the scorecard flow below is unaffected');
+  r = await submitTurn(scg, 'Tyler', [
+    { type: 'scorecard_cell_set', payload: { scorecardId: 'scorecard', row: 'ones', seat: 'P1', text: '3' } },
+  ]);
+  assert(r.status === 200 && r.data.pendingId, 'the player submits a turn filling a scorecard cell');
+  const scPendingId = r.data.pendingId;
+  let scgState = await getState(scg, 'Matt');
+  assert(!scgState.components.find((c) => c.id === 'scorecard').cells.ones,
+    'while the turn waits, the cell is not public — the other player\'s card view is unchanged');
+  const scPending = (await getState(scg, 'Muse')).pending[0];
+  assert(scPending && scPending.actions[0].type === 'scorecard_cell_set' &&
+    scPending.actions[0].text.includes('"Ones"') && scPending.actions[0].text.includes('"3"'),
+    'the pending turn shows the GM the cell edit to check against the dice');
+  r = await req('POST', `/api/tables/${scg}/approve-turn`, { actor: 'Muse', pendingId: scPendingId });
+  assert(r.status === 200, 'the GM approves the scoring turn');
+  scgState = await getState(scg, 'Matt');
+  assert(scgState.components.find((c) => c.id === 'scorecard').cells.ones.P1 === '3',
+    'on approval the cell is public for both viewers');
+  const scgLedger = await getLedger(scg);
+  assert(scgLedger.at(-1).actions.some((a) => a.type === 'scorecard_cell_set'),
+    'the approved entry in the public ledger records the cell edit');
+  // A second category, then undo the turn: the cell reverts.
+  await send(scg, 'marker_set', 'Muse', { key: 'current_turn', value: 'Tyler' });
+  r = await submitTurn(scg, 'Tyler', [
+    { type: 'scorecard_cell_set', payload: { scorecardId: 'scorecard', row: 'twos', seat: 'P1', text: '6' } },
+  ]);
+  await req('POST', `/api/tables/${scg}/approve-turn`, { actor: 'Muse', pendingId: r.data.pendingId });
+  scgState = await getState(scg);
+  assert(scgState.components.find((c) => c.id === 'scorecard').cells.twos.P1 === '6',
+    'a second category fills the same way');
+  r = await req('POST', `/api/tables/${scg}/undo`, { actor: 'Muse' });
+  assert(r.status === 200, 'the GM undoes the scoring turn');
+  scgState = await getState(scg);
+  const cellsAfterUndo = scgState.components.find((c) => c.id === 'scorecard').cells;
+  assert(!cellsAfterUndo.twos && cellsAfterUndo.ones.P1 === '3',
+    'undo reverts the cell edit — the twos cell is blank again, the earlier one stands');
+
+  // Served wiring: the client carries the roll control, the endpoint
+  // call, the playback type and the gallery fixture.
+  const yzRenderJs = await reqText('/render.js');
+  assert(yzRenderJs.status === 200 && yzRenderJs.text.includes('roll-dice-btn') && yzRenderJs.text.includes('isDieData'),
+    'the served renderer draws dice and offers the Roll control on zones holding them');
+  const yzAppJs = await reqText('/app.js');
+  assert(yzAppJs.status === 200 && yzAppJs.text.includes('/roll') && yzAppJs.text.includes('animateDiceTumble'),
+    'the served table page posts rolls to the server endpoint and tumbles the dice');
+  assert(yzAppJs.text.includes('sealedDraftRoll') && yzAppJs.text.includes('rollRef') &&
+    !yzAppJs.text.includes('instantDieMove'),
+    'the served table page seals rolls into the draft by reference on GM tables — no instant die handling remains');
+  const yzPlaybackJs = await reqText('/playback.js');
+  assert(yzPlaybackJs.status === 200 && yzPlaybackJs.text.includes('dice_rolled'),
+    'the served playback machinery knows the dice_rolled step');
+  const yzGalleryJs = await reqText('/gallery.js');
+  assert(yzGalleryJs.status === 200 && yzGalleryJs.text.includes('Dice — the cup') && yzGalleryJs.text.includes('rollDiceInZone'),
+    'the served gallery shows the dice cup fixture, wired to the real roll operation');
+  assert(yzRenderJs.text.includes('scorecardEl') && yzRenderJs.text.includes('scorecard-cell'),
+    'the served renderer draws the scorecard grid with fillable cells');
+  assert(yzAppJs.text.includes('scorecard_cell_set') && yzAppJs.text.includes('pb-cell'),
+    'the served table page commits cell edits as scorecard_cell_set movements and flashes them in playback');
+  assert(yzPlaybackJs.text.includes('scorecard_cell_set'),
+    'the served playback machinery knows the scorecard_cell_set step');
+  assert(yzGalleryJs.text.includes("'Scorecard'") && yzGalleryJs.text.includes('scorecardEl'),
+    'the served gallery shows the scorecard fixture, built by the real builder');
 
   console.log(failures === 0 ? '\nPASS' : `\nFAIL (${failures} assertion(s) failed)`);
   process.exitCode = failures === 0 ? 0 : 1;

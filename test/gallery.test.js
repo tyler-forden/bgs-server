@@ -56,6 +56,14 @@ function makeEl(tag) {
       },
     },
     appendChild(child) {
+      // Real DOM semantics: a node has ONE parent — appending a node
+      // that already sits somewhere moves it. (The dice fixture's dump
+      // relies on this: the die elements move cup → tray.)
+      if (child && typeof child === 'object' && child.parentElement) {
+        const siblings = child.parentElement.children;
+        const at = siblings.indexOf(child);
+        if (at >= 0) siblings.splice(at, 1);
+      }
       this.children.push(child);
       if (child && typeof child === 'object') child.parentElement = this;
       return child;
@@ -118,8 +126,71 @@ assert(componentsPanel.hidden === false && tttPanel.hidden === true && splendorP
 
 // --- Components tab --------------------------------------------------------------
 const componentSections = findAll(componentsPanel, hasClass('gallery-item'));
-assert(componentSections.length === 34,
-  `the Components tab holds all 34 generic sections (found ${componentSections.length})`);
+assert(componentSections.length === 36,
+  `the Components tab holds all 36 generic sections (found ${componentSections.length})`);
+
+// --- Scorecard: the fixture ------------------------------------------------------
+{
+  // A plain fixture rendered through the real scorecardEl: headers
+  // take the seat-name rule, the Total is the display-time sum, and
+  // edits are LOCAL — typing in a cell updates the fixture and the
+  // Total re-sums in place (the section note says so, honestly).
+  const cardSection = componentSections.find((s) => findAll(s, hasClass('scorecard')).length);
+  assert(!!cardSection, 'the Components tab has a Scorecard section built by the real scorecard builder');
+  const headers = findAll(cardSection, hasClass('scorecard-seat')).map((n) => n.textContent);
+  assert(headers.join('|') === 'Tyler|Player 2',
+    'the fixture card\'s columns are its seats: username where claimed, "Player N" where not');
+  const hintTexts = findAll(cardSection, hasClass('scorecard-row-hint')).map((n) => n.textContent);
+  assert(hintTexts.join('|') === 'Any dice — add them all up',
+    'the fixture Chance row shows its declared hint under the label');
+  const sumTexts = () => findAll(cardSection, hasClass('scorecard-sum')).map((n) => n.textContent);
+  assert(sumTexts().join('|') === '20|0',
+    'the fixture Total shows the display-time sums (3 + 17; the dash counts as 0)');
+  const p2Ones = findAll(cardSection, hasClass('scorecard-cell'))
+    .find((i) => i.dataset.row === 'ones' && i.dataset.seat === 'P2');
+  p2Ones.value = '4';
+  for (const fn of p2Ones.listeners.change || []) fn({ target: p2Ones });
+  assert(sumTexts().join('|') === '20|4',
+    'editing a fixture cell is local: the Total re-sums in place (Player 2 now has 4)');
+}
+
+// --- Dice: the cup section -----------------------------------------------------
+{
+  // The dice cup is a REAL fixture: an engine runtime dealt five dice
+  // into a cup zone, rendered through the real zone builder — and its
+  // Roll button is wired to the engine's own roll operation, so the
+  // gallery's cup genuinely rolls. One keeper already sits in the held
+  // zone, which declares roll: false — no Roll control there at all.
+  const rollBtns = findAll(componentsPanel, hasClass('roll-dice-btn')).filter((b) => !b.hidden);
+  assert(rollBtns.length === 1 && rollBtns[0].textContent === 'Roll 4 dice',
+    'the dice cup shows one live Roll control naming its four dice (the empty tray\'s control is hidden, the held zone offers none)');
+  const diceSection = componentSections.find((s) => findAll(s, hasClass('roll-dice-btn')).length);
+  const wrapByTitle = (title) =>
+    findAll(diceSection, hasClass('zone-wrap')).find((w) =>
+      findAll(w, hasClass('component-title')).some((t) => t.textContent.includes(title))) || null;
+  const diceIn = (wrap) => findAll(wrap, hasClass('die'));
+  const facesIn = (wrap) => findAll(wrap, hasClass('die-face')).map((f) => f.textContent);
+  const cupWrap = wrapByTitle('Dice cup');
+  const trayWrap = wrapByTitle('Dice tray');
+  const heldWrap = wrapByTitle('Held dice');
+  assert(!!cupWrap && !!trayWrap && !!heldWrap, 'the dice section renders the cup, the tray and the held zone');
+  assert(diceIn(heldWrap).length === 1 &&
+    findAll(heldWrap, hasClass('roll-dice-btn')).length === 0,
+    'the held zone holds its keeper die and shows NO Roll control — it declares roll: false');
+  assert(findAll(diceSection, hasClass('die')).length === 5 &&
+    findAll(diceSection, hasClass('die-face')).map((f) => f.textContent).join(',') === '1,1,1,1,1' &&
+    diceIn(cupWrap).length === 4 && diceIn(trayWrap).length === 0,
+    'five dice, each showing its first face: four in the cup, one keeper held, the tray empty');
+  for (const fn of rollBtns[0].listeners.click || []) fn({ preventDefault() {}, stopPropagation() {} });
+  const note = findAll(diceSection, hasClass('gallery-note'))
+    .map((n) => n.textContent).find((t) => t.startsWith('Ledger:'));
+  const m = note && /rolled 4 dice in Dice cup and dumped them into Dice tray: ([0-9, ]+)$/.exec(note);
+  assert(!!m && facesIn(trayWrap).join(', ') === m[1],
+    'pressing Roll in the gallery rolls the fixture dice for real — the tray faces shown are the results the ledger entry recorded');
+  assert(diceIn(cupWrap).length === 0 && diceIn(trayWrap).length === 4 &&
+    diceIn(heldWrap).length === 1 && facesIn(heldWrap).join(',') === '1',
+    'the roll DUMPED the cup: its four dice now sit in the tray, and the held keeper is untouched');
+}
 const tintedSomewhere = findAll(galleryRoot,
   (n) => n.style && n.style.getPropertyValue && n.style.getPropertyValue('--card-tint'));
 assert(tintedSomewhere.length > 0,

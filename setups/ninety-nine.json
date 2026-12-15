@@ -4,9 +4,9 @@
   "meta": {
     "source": "Rules: David Parlett's Ninety-nine, as described at pagat.com — https://www.pagat.com/exact/99.html (the inventor's description, revised rules). Card assets: the classic 52-card deck defined in setups/deck.mjs; Ninety-nine uses its 36-card pack (ranks A K Q J 10 9 8 7 6).",
     "generatedBy": "setups/build-ninetynine.mjs — regenerate with: node setups/build-ninetynine.mjs",
-    "notes": "The pack is deterministically shuffled (fixed seed) at generation time; the top of the deck is the END of its pieces stack. Hands, bid zones and won-trick zones declare holds: \"card\"; the score counters carry no board placement (side panel). The board placements are presentation data for the zoomable board view. Each live player's hand zone declares private: \"<seatId>\" — a private player area, redacted per reader by the engine (owner and GM see the faces; everyone else sees face-down cards and the count) — and carries no board placement, so it renders in the side region separate from the board. The dummy's hand (dummy game) declares no private: it is face-up by design. Every hand zone also declares sort: [\"suitOrder\", \"rankOrder\"] — a display-only arrangement (suit, then ascending rank) read from the order indices the classic deck's prototypes declare; bid and won-trick zones declare no sort and keep play order. Each live player's hand, bid and won-tricks zones and score counter also declare seat: \"<seatId>\" — the seat they belong to — so once the seat is claimed their labels and action texts show the player's name in place of the seat's; the dummy's components declare no seat and keep the Dummy name."
+    "notes": "The pack is deterministically shuffled (fixed seed) at generation time; the top of the deck is the END of its pieces stack. The deck also declares shuffle: true: the engine re-randomises the pack every time a table is created, so each new game deals different hands. Hands, bid zones and won-trick zones declare holds: \"card\"; the score counters carry no board placement (side panel). The board placements are presentation data for the zoomable board view. Each live player's hand zone declares private: \"<seatId>\" — a private player area, redacted per reader by the engine (owner and GM see the faces; everyone else sees face-down cards and the count) — and carries no board placement, so it renders in the side region separate from the board. The dummy's hand (dummy game) declares no private: it is face-up by design. Bid zones declare private the same way (each live player's to their seat; the dummy's to \"dummy\", a holder no player can claim, so only the GM sees its bid-cards) but keep their board placements — opponents see face-down stubs in the slot. A public Revealed bids zone sits in the middle row: at the end of a deal the GM moves every bid there before scoring, and a declaring player moves their own bid there at declaration time (the briefs carry the procedure). Every hand zone also declares sort: [\"suitOrder\", \"rankOrder\"] — a display-only arrangement (suit, then ascending rank) read from the order indices the classic deck's prototypes declare; bid and won-trick zones declare no sort and keep play order. Each live player's hand, bid and won-tricks zones and score counter also declare seat: \"<seatId>\" — the seat they belong to — so once the seat is claimed their labels and action texts show the player's name in place of the seat's; the dummy's components declare no seat and keep the Dummy name."
   },
-  "brief": "Ninety-nine for 3 players — a trick-taking game by David Parlett. Rules as described at pagat.com (https://www.pagat.com/exact/99.html), the inventor's revised version. You are the GM: you know these rules, watch the movement log, and rule on each turn.\n\nDEAL: 12 cards to each player. The turn to deal and play passes always to the left. (The table starts dealt; for later deals see \"Running a new deal\" below.)\n\nTHE PACK: 36 cards — A K Q J 10 9 8 7 6 in each suit (the classic deck minus the 2s–5s). Cards rank A high down to 6 low.\n\nBIDDING: Before play, each player lays aside exactly 3 cards from their hand into their bid zone and plays the remaining 9 to tricks. The bid is encoded by the SUITS of the three bid-cards — their ranks are irrelevant: each club = 3 tricks, each heart = 2, each spade = 1, each diamond = 0. The three values add up to the number of tricks the player undertakes to win — EXACTLY that many, no more, no fewer. Examples: three clubs bid 9; three diamonds bid 0; club + heart + diamond bids 5.\n\nPLAY: Standard trick-taking. Any suit may be led. Players must follow suit if they can; if they cannot, they may play any card. A trick is taken by the highest card of the suit led, or by the highest trump if any trump is played. The winner moves the trick's cards to their won-tricks zone and leads to the next trick. There are 9 tricks in a deal. Set the current_turn marker to whoever leads each trick, and announce each deal's trump suit by annotation (set the trump marker too).\n\nSCORING a deal: (1) 1 point per trick taken, regardless of bid. (2) A contract bonus for winning EXACTLY the number of tricks bid: 30 points if that player was the only one to make their contract, 20 if exactly two players made theirs, 10 if all three did. (3) Premiums, below. A player who claims to have made their contract turns their bid-cards face up to prove it; a player who failed need not show theirs — but the true bid is always the number the bid-cards represent, and as GM you read the bid zones to score. Add each deal's totals to the score counters.\n\nGAME: First to 100 points wins the game — 100 is one more than the highest possible single-deal score (9 trick points + 30 contract + 60 reveal premium = 99). A player who reaches 100 or more in play also scores a premium of 100. A rubber is three games, each game with a different player dealing first in turn.\n\nRUNNING A NEW DEAL on this table: sweep every card back onto the deck (returning a card to the deck supply restores it to the stack), then spawn 12 cards to each hand in rotation, and play passes to the left.\n\nPREMIUM BIDS: Normally bid-cards stay face down and unseen until the end of play. For a premium, a player may instead DECLARE — turn their bid-cards face up at the start of play — or, for a higher premium, REVEAL — turn their bid-cards up AND play with their whole hand exposed on the table before the opening lead. Only ONE player may declare or reveal in a deal. Priority goes to the player nearest the dealer's left, the dealer having least priority; an offer to reveal overcalls an offer to declare regardless of position, and a player whose declaration is overcalled by a revelation may raise their own call to a revelation. A successful premium bidder scores an additional 30 for a declaration or 60 for a revelation; if the premium bidder FAILS, each opponent scores that premium instead, independently of their own success or failure. On this table a declaration or revelation is announced by annotation (see the house note).\n\nTRUMPS: The first deal is played at NO TRUMP. Each subsequent deal, the trump suit is determined by how many players fulfilled their contract in the previous deal: all three → clubs; two → hearts; one → spades; none → diamonds. The player at the dealer's left leads to the first trick.\n\nHOUSE NOTE — hidden hands, open bids: each player's hand is a private area on this table — a player sees their own cards; everyone else (except you, the GM) sees only face-down cards and the count. Bid zones are NOT private in this build: bid-cards are visible in the data, so bids stay secret by good faith alone — nobody studies another player's bid-cards until the deal is over (or that player declares/reveals), and you rule accordingly. A declaration on this table means announcing it by annotation and treating the bid as public from then on. A REVEAL is made by you announcing the revealer's hand by annotation (you can see every hand; the cards stay in the hand area) — from then on that hand is public knowledge.",
+  "brief": "Ninety-nine for 3 players — a trick-taking game by David Parlett. Rules as described at pagat.com (https://www.pagat.com/exact/99.html), the inventor's revised version. You are the GM: you know these rules, watch the movement log, and rule on each turn.\n\nDEAL: 12 cards to each player. The turn to deal and play passes always to the left. (The table starts dealt; for later deals see \"Running a new deal\" below.)\n\nTHE PACK: 36 cards — A K Q J 10 9 8 7 6 in each suit (the classic deck minus the 2s–5s). Cards rank A high down to 6 low.\n\nBIDDING: Before play, each player lays aside exactly 3 cards from their hand into their own bid zone and plays the remaining 9 to tricks. The bid zone is a private area, like the hand: during the deal only that player and you, the GM, can see the cards in it — everyone else sees three face-down cards and the count. The bid is encoded by the SUITS of the three bid-cards — their ranks are irrelevant: each club = 3 tricks, each heart = 2, each spade = 1, each diamond = 0. The three values add up to the number of tricks the player undertakes to win — EXACTLY that many, no more, no fewer. Examples: three clubs bid 9; three diamonds bid 0; club + heart + diamond bids 5.\n\nPLAY: Standard trick-taking. Any suit may be led. Players must follow suit if they can; if they cannot, they may play any card. A trick is taken by the highest card of the suit led, or by the highest trump if any trump is played. The winner moves the trick's cards to their won-tricks zone and leads to the next trick. There are 9 tricks in a deal. Set the current_turn marker to whoever leads each trick, and announce each deal's trump suit by annotation (set the trump marker too).\n\nSCORING a deal: FIRST reveal the bids — when the last trick is taken, before any scoring, move every bid zone's three cards into the public Revealed bids zone in the middle of the table, one bid at a time, announcing whose bid you are revealing and what it comes to (the suit code gives the number). Only then score, from the revealed bids: (1) 1 point per trick taken, regardless of bid. (2) A contract bonus for winning EXACTLY the number of tricks bid: 30 points if that player was the only one to make their contract, 20 if exactly two players made theirs, 10 if all three did. (3) Premiums, below. A player who claims to have made their contract proves it from their revealed bid-cards; during play only that player and you could see their bid zone, and the true bid is always the number the bid-cards represent. Add each deal's totals to the score counters.\n\nGAME: First to 100 points wins the game — 100 is one more than the highest possible single-deal score (9 trick points + 30 contract + 60 reveal premium = 99). A player who reaches 100 or more in play also scores a premium of 100. A rubber is three games, each game with a different player dealing first in turn.\n\nRUNNING A NEW DEAL on this table: sweep every card back onto the deck (returning a card to the deck supply restores it to the stack), then spawn 12 cards to each hand in rotation, and play passes to the left.\n\nPREMIUM BIDS: Normally bid-cards stay face down and unseen until the end of play. For a premium, a player may instead DECLARE — turn their bid-cards face up at the start of play — or, for a higher premium, REVEAL — turn their bid-cards up AND play with their whole hand exposed on the table before the opening lead. Only ONE player may declare or reveal in a deal. Priority goes to the player nearest the dealer's left, the dealer having least priority; an offer to reveal overcalls an offer to declare regardless of position, and a player whose declaration is overcalled by a revelation may raise their own call to a revelation. A successful premium bidder scores an additional 30 for a declaration or 60 for a revelation; if the premium bidder FAILS, each opponent scores that premium instead, independently of their own success or failure. On this table a declaration is made by moving the bid-cards into the public Revealed bids zone and announcing it by annotation; a revelation is announced by annotation (see the house note).\n\nTRUMPS: The first deal is played at NO TRUMP. Each subsequent deal, the trump suit is determined by how many players fulfilled their contract in the previous deal: all three → clubs; two → hearts; one → spades; none → diamonds. The player at the dealer's left leads to the first trick.\n\nHOUSE NOTE — hidden hands, hidden bids: each player's hand AND bid zone are private areas on this table — a player sees their own cards; everyone else (except you, the GM) sees only face-down cards and the count, in the bid zone exactly as in the hand. A declaration on this table: the declaring player moves their three bid-cards into the public Revealed bids zone and announces the declaration by annotation — from then on their bid is public. A REVEAL is made by you announcing the revealer's hand by annotation (you can see every hand; the cards stay in the hand area) — from then on that hand is public knowledge. Bids still hidden at the end of the deal are revealed by you into the Revealed bids zone before scoring (see Scoring).",
   "seats": [
     {
       "id": "P1",
@@ -41,6 +41,7 @@
           "id": "deck",
           "kind": "supply",
           "label": "Deck",
+          "shuffle": true,
           "piece": {
             "kind": "card-back",
             "label": "Deck",
@@ -427,7 +428,24 @@
           "label": "Trick",
           "holds": "card",
           "at": {
-            "x": 5.75,
+            "x": 3,
+            "y": 8,
+            "w": 6,
+            "h": 3.25
+          }
+        }
+      }
+    },
+    {
+      "type": "component_added",
+      "payload": {
+        "component": {
+          "id": "revealed-bids",
+          "kind": "zone",
+          "label": "Revealed bids",
+          "holds": "card",
+          "at": {
+            "x": 10,
             "y": 8,
             "w": 6,
             "h": 3.25
@@ -460,11 +478,12 @@
           "kind": "zone",
           "label": "Player 1 — bid cards",
           "holds": "card",
+          "private": "P1",
           "seat": "P1",
           "at": {
             "x": 0,
             "y": 12,
-            "w": 2.25,
+            "w": 6,
             "h": 3.25
           }
         }
@@ -525,11 +544,12 @@
           "kind": "zone",
           "label": "Player 3 — bid cards",
           "holds": "card",
+          "private": "P3",
           "seat": "P3",
           "at": {
             "x": 0,
             "y": 4,
-            "w": 2.25,
+            "w": 6,
             "h": 3.25
           }
         }
@@ -590,11 +610,12 @@
           "kind": "zone",
           "label": "Player 2 — bid cards",
           "holds": "card",
+          "private": "P2",
           "seat": "P2",
           "at": {
             "x": 0,
             "y": 0,
-            "w": 2.25,
+            "w": 6,
             "h": 3.25
           }
         }

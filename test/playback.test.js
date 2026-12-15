@@ -16,7 +16,7 @@ import {
   createPlayback,
 } from '../web/playback.js';
 import { applyToSummary, stateToSummaryFields } from '../web/optimistic.js';
-import { createRuntime, appendAction, endTurn } from '../shared/engine.js';
+import { createRuntime, appendAction, endTurn, rollDiceInZone, redactEntries } from '../shared/engine.js';
 
 let failures = 0;
 function assert(cond, msg) {
@@ -35,9 +35,13 @@ assert(stepDurationMs(500) === 120 && stepDurationMs(0) === 0,
 // --- which actions are visual ----------------------------------------------------
 assert(isVisualAction({ type: 'piece_moved' }) && isVisualAction({ type: 'piece_spawned' }) &&
   isVisualAction({ type: 'piece_removed' }) && isVisualAction({ type: 'counter_changed' }) &&
+  isVisualAction({ type: 'scorecard_cell_set' }) &&
   !isVisualAction({ type: 'annotation' }) && !isVisualAction({ type: 'marker_set' }) &&
   !isVisualAction({ type: 'seat_claimed' }) && !isVisualAction(null),
-  'spawns, moves, removals and counter changes are visual; annotations, markers and seat claims are not');
+  'spawns, moves, removals, counter changes and scorecard edits are visual; annotations, markers and seat claims are not');
+assert(isVisualAction({ type: 'dice_rolled', payload: { rolls: [{ pieceId: 'd', face: 1 }] } }) &&
+  !isVisualAction({ type: 'dice_rolled', payload: { zone: 'cup' } }),
+  'a roll is visual; a redacted roll (its results stripped for a private area) folds silently instead');
 
 // --- planning: exclusions ---------------------------------------------------------
 const entry = (seq, actor, actions, extra = {}) => ({
@@ -58,6 +62,11 @@ assert(planPlayback([entry(3, 'Janelle', [move], { open: true })], view).length 
   'a still-open entry (a turn in progress) does not play yet');
 assert(planPlayback([entry(3, 'Janelle', [{ type: 'annotation', payload: { text: 'hi' } }])], view).length === 0,
   'an entry with nothing visual in it (a lone annotation) does not play');
+assert(planPlayback([entry(3, 'Janelle', [{
+  type: 'annotation',
+  payload: { text: 'Janelle submitted a move', signal: 'turn_submitted' },
+}])], view).length === 0,
+  'the server\'s turn_submitted note (a closed, non-admin, opponent entry) does not play — it has no visual actions');
 assert(planPlayback([entry(3, 'Janelle', [move])], { ...view, playedSeqs: new Set([3]) }).length === 0,
   'an entry already played this session does not replay');
 {
@@ -124,7 +133,7 @@ send('piece_moved', 'Janelle', { pieceId: Object.values(rt.state.pieces).find((p
 endTurn(rt, { actor: 'Janelle' }); // her second turn is COMPLETE — a still-open entry would not play
 
 // Client-shaped entries: prevState as the summary the server would send.
-const clientEntries = rt.entries.map((e) => ({
+const clientEntries = redactEntries(rt, rt.entries, 'Tyler').map((e) => ({
   ...e,
   prevState: stateToSummaryFields(e.prevState),
 }));
@@ -193,6 +202,127 @@ const fold = (summary, action) => {
   runner.begin();
   assert(runner.advance() === null && runner.broken,
     'a fold that no longer applies marks the runner broken (the caller snaps)');
+}
+
+{
+  // A roll arriving by poll plays back like any other arrival: the
+  // entry plans (standalone, not admin), the runner starts from the
+  // pre-roll faces, the step names every die turned, and the fold
+  // lands exactly on the faces the server recorded.
+  const diceSetup = {
+    id: 'pb-dice', name: 'Playback Dice',
+    seats: [{ id: 'P1', label: 'Player 1' }, { id: 'P2', label: 'Player 2' }],
+    events: [
+      { type: 'component_added', payload: { component: { id: 'dice-supply', kind: 'supply', label: 'Dice', count: 5, piece: { kind: 'die', label: 'D6', faces: [1, 2, 3, 4, 5, 6] } } } },
+      { type: 'component_added', payload: { component: { id: 'cup', kind: 'zone', label: 'Dice cup' } } },
+      ...Array.from({ length: 5 }, () => ({ type: 'piece_spawned', payload: { fromSupply: 'dice-supply', to: { component: 'cup' } } })),
+    ],
+  };
+  const drt = createRuntime(diceSetup, 't-pb-dice');
+  const roll = rollDiceInZone(drt, { actor: 'Janelle', zone: 'cup', idempotencyKey: 'pb-roll' });
+  assert(roll.ok, 'dice fixture: Janelle rolls the cup');
+  const dEntries = redactEntries(drt, drt.entries, 'Tyler').map((e) => ({ ...e, prevState: stateToSummaryFields(e.prevState) }));
+  const plans = planPlayback(dEntries, { username: 'Tyler', baseline: 0, playedSeqs: new Set() });
+  assert(plans.length === 1 && plans[0].visualCount === 1,
+    'a roll entry from another player plans as one visual step (standalone — not admin, not a turn)');
+  const runner = createPlayback(plans, fold);
+  const beforeFaces = runner.begin();
+  assert(beforeFaces && Object.values(beforeFaces.pieces).every((p) => p.face === 0),
+    'playback of a roll starts from the pre-roll faces');
+  const step = runner.advance();
+  assert(step && step.type === 'dice_rolled' && Array.isArray(step.pieceIds) && step.pieceIds.length === 5,
+    'the roll step names every die it turned, for the tumble');
+  const afterFaces = runner.currentSummary();
+  const want = Object.fromEntries(roll.rolls.map((r) => [r.pieceId, r.face]));
+  assert(Object.values(afterFaces.pieces).every((p) => p.face === want[p.id]),
+    'the folded summary lands exactly on the server-recorded faces');
+  assert(runner.advance() === null && runner.done && !runner.broken,
+    'the roll playback exhausts cleanly — no snap errors');
+}
+
+{
+  // A DUMP roll plays back the same way, one step further: the fold
+  // moves the dice as it re-faces them, so the summary the presenter
+  // renders mid-playback has the dice IN THE TRAY with their new
+  // faces — the other viewers see the dice travel there (the
+  // presenter FLIPs them from their cup positions) and tumble.
+  const dumpSetup = {
+    id: 'pb-dump', name: 'Playback Dump',
+    seats: [{ id: 'P1', label: 'Player 1' }, { id: 'P2', label: 'Player 2' }],
+    events: [
+      { type: 'component_added', payload: { component: { id: 'dice-supply', kind: 'supply', label: 'Dice', count: 5, piece: { kind: 'die', label: 'D6', faces: [1, 2, 3, 4, 5, 6] } } } },
+      { type: 'component_added', payload: { component: { id: 'cup', kind: 'zone', label: 'Dice cup', rollsInto: 'tray' } } },
+      { type: 'component_added', payload: { component: { id: 'tray', kind: 'zone', label: 'Dice tray' } } },
+      ...Array.from({ length: 5 }, () => ({ type: 'piece_spawned', payload: { fromSupply: 'dice-supply', to: { component: 'cup' } } })),
+    ],
+  };
+  const drt = createRuntime(dumpSetup, 't-pb-dump');
+  const roll = rollDiceInZone(drt, { actor: 'Janelle', zone: 'cup', idempotencyKey: 'pb-dump-roll' });
+  assert(roll.ok, 'dump fixture: Janelle rolls the cup');
+  const dEntries = redactEntries(drt, drt.entries, 'Tyler').map((e) => ({ ...e, prevState: stateToSummaryFields(e.prevState) }));
+  const plans = planPlayback(dEntries, { username: 'Tyler', baseline: 0, playedSeqs: new Set() });
+  assert(plans.length === 1 && plans[0].visualCount === 1,
+    'a dump roll entry plans as one visual step, like any roll');
+  const runner = createPlayback(plans, fold);
+  const before = runner.begin();
+  assert(before && Object.values(before.pieces).every((p) => p.face === 0 && p.location.component === 'cup'),
+    'playback of a dump starts from the dice in the cup, first faces up');
+  const step = runner.advance();
+  assert(step && step.type === 'dice_rolled' && Array.isArray(step.pieceIds) && step.pieceIds.length === 5,
+    'the dump step names every die, for the travel-and-tumble');
+  const after = runner.currentSummary();
+  const want = Object.fromEntries(roll.rolls.map((r) => [r.pieceId, r.face]));
+  assert(Object.values(after.pieces).every((p) => p.face === want[p.id] && p.location.component === 'tray'),
+    'the folded summary lands with every die in the tray on its recorded face — the dump plays, not just the faces');
+  assert(runner.advance() === null && runner.done && !runner.broken,
+    'the dump playback exhausts cleanly — no snap errors');
+}
+
+{
+  // A scorecard edit arriving by poll plays back like any other
+  // arrival: the entry plans, the step names the cell it filled, and
+  // the fold lands on the new cell text (the presenter flashes that
+  // cell; the totals are display-time and follow by construction).
+  const cardSetup = {
+    id: 'pb-card', name: 'Playback Scorecard',
+    seats: [{ id: 'P1', label: 'Player 1' }, { id: 'P2', label: 'Player 2' }],
+    events: [
+      {
+        type: 'component_added',
+        payload: {
+          component: {
+            id: 'card', kind: 'scorecard', label: 'Scorecard',
+            rows: [{ id: 'ones', label: 'Ones' }, { id: 'total', label: 'Total', sum: true }],
+          },
+        },
+      },
+    ],
+  };
+  const crt = createRuntime(cardSetup, 't-pb-card');
+  const setRes = appendAction(crt, {
+    type: 'scorecard_cell_set', actor: 'Janelle',
+    payload: { scorecardId: 'card', row: 'ones', seat: 'P2', text: '4' },
+  });
+  endTurn(crt, { actor: 'Janelle' }); // a still-open entry would not play
+  assert(setRes.ok, 'scorecard fixture: Janelle fills a cell');
+  const cEntries = redactEntries(crt, crt.entries, 'Tyler').map((e) => ({ ...e, prevState: stateToSummaryFields(e.prevState) }));
+  const plans = planPlayback(cEntries, { username: 'Tyler', baseline: 0, playedSeqs: new Set() });
+  assert(plans.length === 1 && plans[0].visualCount === 1,
+    'a scorecard edit from another player plans as one visual step');
+  const runner = createPlayback(plans, fold);
+  const beforeCard = runner.begin();
+  const beforeComp = beforeCard.components.find((c) => c.id === 'card');
+  assert(beforeComp && Object.keys(beforeComp.cells).length === 0,
+    'playback of a cell edit starts from the blank card');
+  const step = runner.advance();
+  assert(step && step.type === 'scorecard_cell_set' && step.scorecard &&
+    step.scorecard.id === 'card' && step.scorecard.row === 'ones' && step.scorecard.seat === 'P2',
+    'the step names the cell it filled (card, row, seat) for the presenter to flash');
+  const afterComp = runner.currentSummary().components.find((c) => c.id === 'card');
+  assert(afterComp && afterComp.cells.ones.P2 === '4',
+    'the folded summary lands on the recorded cell text');
+  assert(runner.advance() === null && runner.done && !runner.broken,
+    'the scorecard playback exhausts cleanly');
 }
 
 console.log(failures === 0 ? '\nPASS' : `\n${failures} FAILURES`);

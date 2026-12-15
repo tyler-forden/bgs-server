@@ -16,6 +16,7 @@
 //   POST /api/tables/:id/approve-turn  GM publishes a pending turn
 //   POST /api/tables/:id/reject-turn   GM sends a pending turn back
 //   POST /api/tables/:id/undo        revert the most recent ledger entry
+//   DELETE /api/tables/:id           remove the table entirely (Games page)
 //
 // Table creation writes a directory row to D1 (see schema.sql) and initialises
 // the table's Durable Object; all per-table traffic is forwarded to that
@@ -29,6 +30,7 @@ import ticTacToe from '../setups/tic-tac-toe.json';
 import splendor from '../setups/splendor.json';
 import ninetyNine from '../setups/ninety-nine.json';
 import ninetyNineDummy from '../setups/ninety-nine-dummy.json';
+import yahtzee from '../setups/yahtzee.json';
 
 export { TableObject };
 
@@ -37,7 +39,7 @@ export { TableObject };
 // a file and a line here; no engine code changes. The registry is listed
 // via GET /api/setups so the front end's picker is data-driven too. (The
 // D1 `setups` table remains the per-table directory copy it always was.)
-const SETUPS = { 'tic-tac-toe': ticTacToe, splendor, 'ninety-nine': ninetyNine, 'ninety-nine-dummy': ninetyNineDummy };
+const SETUPS = { 'tic-tac-toe': ticTacToe, splendor, 'ninety-nine': ninetyNine, 'ninety-nine-dummy': ninetyNineDummy, yahtzee };
 
 function json(status, obj) {
   return new Response(JSON.stringify(obj), {
@@ -174,7 +176,34 @@ export default {
       return json(201, { tableId });
     }
 
-    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|submit-turn|approve-turn|reject-turn|undo))?$/);
+    // --- DELETE /api/tables/:id — remove a table entirely -------------------
+    // The Games page's tidy-up; explicit DELETE only (never a GET).
+    // Existence is the D1 directory row. The DO's stored state is
+    // wiped first, then the row is removed, so the table leaves the
+    // directory and direct reads together. (A leftover row whose DO
+    // is gone would also be skipped by the directory fan-out, whose
+    // state fetch would 404 — never served.)
+    if (request.method === 'DELETE') {
+      const dm = url.pathname.match(/^\/api\/tables\/([^/]+)$/);
+      if (dm) {
+        const tableId = dm[1];
+        if (env.DB) {
+          const row = await env.DB.prepare('SELECT id FROM tables WHERE id = ?')
+            .bind(tableId)
+            .first();
+          if (!row) return json(404, { error: `no such table "${tableId}"` });
+        }
+        const stub = env.TABLE.getByName(tableId);
+        const wipe = await stub.fetch('https://table/delete', { method: 'POST' });
+        if (!wipe.ok) return json(502, { error: 'the table storage could not be cleared' });
+        if (env.DB) {
+          await env.DB.prepare('DELETE FROM tables WHERE id = ?').bind(tableId).run();
+        }
+        return json(200, { deleted: tableId });
+      }
+    }
+
+    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|submit-turn|approve-turn|reject-turn|undo|roll))?$/);
     if (m) {
       const [, tableId, , sub] = m;
       const stub = env.TABLE.getByName(tableId);

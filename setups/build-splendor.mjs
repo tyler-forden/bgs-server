@@ -327,9 +327,15 @@ function build() {
   });
 
   // Card decks — stack supplies; the display prototype is the deck's back.
+  // `shuffle: true` is generic config data: the engine randomises the
+  // stack when a table is CREATED (see shuffledSetupEvents in
+  // shared/engine.js), so every new game deals different cards. The
+  // seeded order baked here stays deterministic — fixtures, the gallery
+  // and validation rely on the file, never on a live deal.
   for (const tier of [1, 2, 3]) {
     add({
       id: `deck-${tier}`, kind: 'supply', label: `Tier ${ROMAN[tier]} deck`,
+      shuffle: true,
       piece: {
         kind: 'card-back', label: `Tier ${ROMAN[tier]}`,
         color: TIER_BACK_COLOR[tier], image: `/assets/splendor/backs/card-back-${tier}.svg`,
@@ -337,9 +343,13 @@ function build() {
       pieces: shuffled(cards[tier], 1400 + tier),
     });
   }
-  // Nobles deck — all 10 tiles, 3 dealt face up for 2 players.
+  // Nobles deck — all 10 tiles, 3 dealt face up for 2 players. It
+  // declares `shuffle: true` like the tier decks: which three nobles
+  // a game draws (and in what order) is part of the game setup, so
+  // the engine re-randomises this stack at creation too.
   add({
     id: 'noble-deck', kind: 'supply', label: 'Nobles deck',
+    shuffle: true,
     piece: { kind: 'noble-back', label: 'Noble', color: '#4a2d6e', image: '/assets/splendor/backs/noble-back.svg' },
     pieces: shuffled(nobles, 1410),
   });
@@ -403,7 +413,7 @@ function build() {
         'Card data: seal256/splendor assets/cards.csv (github.com/seal256/splendor), cross-validated as an identical multiset against andrzejchmura/splendor src/cards.json — 90 cards (40/30/20). Nobles: the NOBLES list in seal256/splendor pysplendor/splendor.py (10 nobles, 3 prestige each).',
       generatedBy: 'setups/build-splendor.mjs — regenerate with: node setups/build-splendor.mjs',
       notes:
-        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the prestige counters deliberately carry no placement (side panel), and held gems are token pieces in the on-board pool zones, not counters. The bought-cards zones declare a display-only sort (bonus colour in GEMS order, then points, then tier); reserved zones declare none. Each player\'s zones and prestige counter declare `seat` (the seat they belong to): once the seat is claimed, labels and action texts show the player\'s name in place of the seat\'s.',
+        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. All four decks — the three tier decks and the noble deck — declare `shuffle: true`: the engine re-randomises each stack every time a table is created, so each new game deals different cards and draws a different three nobles from the ten. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the prestige counters deliberately carry no placement (side panel), and held gems are token pieces in the on-board pool zones, not counters. The bought-cards zones declare a display-only sort (bonus colour in GEMS order, then points, then tier); reserved zones declare none. Each player\'s zones and prestige counter declare `seat` (the seat they belong to): once the seat is claimed, labels and action texts show the player\'s name in place of the seat\'s.',
     },
     brief: BRIEF,
     seats: [

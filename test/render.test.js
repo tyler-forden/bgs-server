@@ -13,6 +13,8 @@
 //
 // Run:  node test/render.test.js
 
+import fs from 'node:fs';
+
 let pass = 0;
 let fail = 0;
 const failures = [];
@@ -105,10 +107,12 @@ function fireClick(el) {
 
 const {
   pieceEl, supplyPieceEl, supplyRowEl, pieceColor, isCardData, boardComponentEl, placedOnBoard, BOARD_UNIT,
-  zoneComponentEl, gridComponentEl, isCardZone, tightCardLayout, CARD_W, CARD_H, CARD_PAD, hasZonePosition,
+  zoneComponentEl, gridComponentEl, isCardZone, tightCardLayout, CARD_W, CARD_H, CARD_PAD, CARD_GAP, hasZonePosition,
   dropTargetFor, ghostPieceEl, cardColor, lightTint, isPlayingCardData, zoneTitleText,
   sortValueAt, compareBySort, sortedPieces,
   seatOfComponent, componentDisplayLabel, counterRowEl,
+  isDieData, dieFaceLabel, dieFaceOf,
+  scorecardEl, scorecardSum, scorecardSumText, scorecardCellNumber,
 } = await import('../web/render.js');
 
 // --- Image pieces ------------------------------------------------------------
@@ -673,6 +677,96 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
     'a ghost playing card draws the same face (the ghost wash paints over it)');
 }
 
+// --- Playing cards in a zone's flow grid: every card carries its corners -----
+// Regression (15 Dec 2026, Tyler's Ninety-nine hands): face-up cards in
+// the stacked hand zones showed ONLY the centre glyph — the rank/suit
+// corners were missing from the cards and piled up garbled at the zone
+// wrap's own corners. The DOM was never wrong (fillPiece appends the
+// corners to the card element, pinned below); the CSS was: the corners
+// are position:absolute against the card, and the zone-grid's
+// `position: static` reset for flowing pieces (specificity 0,3,0)
+// stripped the anchor that `.piece.playing-card { position: relative }`
+// (0,2,0) provides, so the corners positioned against the zone wrap
+// instead. The fix is a higher-specificity rule restoring `relative`
+// for playing cards in the grid — pinned against the real stylesheet
+// here, because the DOM shim computes no cascade.
+{
+  const handZone = {
+    kind: 'zone', id: 'grid-hand', label: 'Player 1 — hand', holds: 'card',
+    sort: ['suitOrder', 'rankOrder'],
+  };
+  const pc = (id, rank, glyph, suit, suitOrder, rankOrder) => ({
+    id, kind: 'playing-card', label: `${rank}${glyph}`, rank, suit,
+    suitGlyph: glyph, color: glyph === '♥' || glyph === '♦' ? '#c0272d' : '#23232a',
+    suitOrder, rankOrder, location: { component: 'grid-hand' },
+  });
+  const cards = [
+    pc('g1', 'A', '♣', 'clubs', 0, 14), pc('g2', '10', '♠', 'spades', 2, 10),
+    pc('g3', '6', '♥', 'hearts', 1, 6), pc('g4', 'K', '♦', 'diamonds', 3, 13),
+  ];
+  const zoneEl = zoneElOf(zoneComponentEl(handZone, viewWith({ 'grid-hand': cards })));
+  const grid = findAll(zoneEl, (n) => n.classList.contains('zone-grid'))[0];
+  assert(!!grid, 'unpositioned cards in a plain zone flow into the zone grid');
+  const cardEls = grid ? findAll(grid, (n) => n.classList.contains('playing-card')) : [];
+  assert(cardEls.length === 4, 'all four cards render in the grid');
+  const byId = Object.fromEntries(cards.map((c) => [c.id, c]));
+  assert(cardEls.every((el) => {
+    const want = byId[el.title];
+    if (!want) return false;
+    const tls = findAll(el, (n) => n.className === 'pc-corner tl');
+    const brs = findAll(el, (n) => n.className === 'pc-corner br');
+    const ranks = findAll(el, (n) => n.className === 'pc-rank');
+    return tls.length === 1 && brs.length === 1 && ranks.length === 2 &&
+      ranks.every((r) => r.textContent === want.rank) &&
+      findAll(el, (n) => n.className === 'pc-centre').length === 1;
+  }), 'every card in the grid contains its own top-left and bottom-right corners, ranked for that card');
+  assert(new Set(cardEls.map((el) => byId[el.title] && byId[el.title].rank)).size === 4,
+    'the grid shows distinct correct ranks (A, 10, 6, K — not one rank repeated)');
+
+  const css = fs.readFileSync(new URL('../web/style.css', import.meta.url), 'utf8');
+  const gridCardRule = /\.zone\s+\.zone-grid\s+\.piece\.playing-card\s*\{([^}]*)\}/.exec(css);
+  assert(!!gridCardRule && /position:\s*relative/.test(gridCardRule[1]),
+    'the stylesheet re-anchors playing cards in the zone grid (position: relative beats the static reset)');
+}
+
+// --- Bid and reveal zones fan their cards side by side -----------------------
+// Regression (15 Dec 2026, Tyler): the Ninety-nine bid cards rendered as
+// a single stacked pile — only the top card visible. The fan math: the
+// bid slot was 2.25 board units wide (a 102px frame, barely one card),
+// so tightCardLayout fanned 3 cards at its 14px minimum step. The fix
+// is the setup's layout declaration: bid, trick and reveal slots are 6
+// units (a 282px frame — three cards at full spread). This block
+// renders the REAL config's zones, so shrinking a slot again fails
+// here even though the renderer's fan code is unchanged.
+{
+  const nnSetup = JSON.parse(
+    fs.readFileSync(new URL('../setups/ninety-nine.json', import.meta.url), 'utf8'));
+  const nnComps = Object.fromEntries(nnSetup.events
+    .filter((e) => e.type === 'component_added')
+    .map((e) => [e.payload.component.id, e.payload.component]));
+  const pc = (id, rank, glyph, component) => ({
+    id, kind: 'playing-card', label: `${rank}${glyph}`, rank,
+    suit: 'spades', suitGlyph: glyph, color: '#23232a',
+    location: { component },
+  });
+  for (const zoneId of ['p1-bid', 'revealed-bids']) {
+    const cards = [pc(`${zoneId}-a`, 'A', '♣', zoneId), pc(`${zoneId}-b`, '9', '♥', zoneId),
+      pc(`${zoneId}-c`, '6', '♠', zoneId)];
+    const el = boardComponentEl(nnComps['table-board'],
+      [nnComps['table-board'], nnComps[zoneId]], viewWith({ [zoneId]: cards }));
+    const slot = findAll(el, (n) => n.classList.contains('board-slot'))
+      .find((s) => s.dataset.componentId === zoneId);
+    const cardEls = slot ? findAll(slot, (n) => n.classList.contains('playing-card')) : [];
+    assert(cardEls.length === 3, `${zoneId}: three bid cards render as three card elements`);
+    const lefts = cardEls.map((c) => parseFloat(c.style.left)).sort((a, b) => a - b);
+    assert(lefts.length === 3 && lefts[1] - lefts[0] >= CARD_W && lefts[2] - lefts[1] >= CARD_W,
+      `${zoneId}: the three cards sit fully side by side (offsets ${lefts.join('/')}, a card is ${CARD_W}px wide — no overlap, no pile)`);
+    const layout = tightCardLayout(3, nnComps[zoneId].at.w * BOARD_UNIT - 6);
+    assert(layout.step === CARD_W + CARD_GAP,
+      `${zoneId}: the declared slot width fans 3 cards at full spread (step ${layout.step})`);
+  }
+}
+
 // --- Hidden pieces: the face-down placeholder ---------------------------------
 // A piece the server redacted for this viewer (it sits in another
 // player's private area) arrives as a stub flagged `hidden`, carrying
@@ -759,6 +853,167 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
   const counterBare = counterRowEl({ id: 'p1-prestige', kind: 'counter', label: 'P1 Prestige', value: 3, seat: 'P1' }, {});
   assert(counterBare.children[0].textContent === 'P1 Prestige',
     'a counter row without seats keeps the configured label');
+}
+
+// --- Dice ----------------------------------------------------------------------
+// A die is a piece whose prototype declares a LIST of faces; it renders
+// showing the face currently up (the face's label, centred — generic
+// over the list, no pip art), and a zone holding dice offers a Roll
+// control wired through env.rollDice.
+{
+  const d6 = { kind: 'die', label: 'D6', faces: [1, 2, 3, 4, 5, 6] };
+  assert(isDieData(d6) && !isDieData({ kind: 'gem', label: 'Ruby' }) && !isDieData({ faces: [] }),
+    'die data is a non-empty faces list, nothing else');
+  assert(dieFaceLabel(6) === '6' && dieFaceLabel({ label: 'Wild' }) === 'Wild' && dieFaceOf({ ...d6, face: 3 }) === 4,
+    'face labels and the current face resolve from the list');
+
+  const rolled = { ...d6, id: 'd1', face: 3, fromSupply: 'dice-supply', location: { component: 'cup' } };
+  const dieEl = pieceEl(rolled);
+  const faceSpans = findAll(dieEl, (n) => n.classList && n.classList.contains('die-face'));
+  assert(dieEl.classList.contains('die') && faceSpans.length === 1 && faceSpans[0].textContent === '4',
+    'a die renders as a die showing the label of the face currently up (index 3 → "4")');
+
+  const labelDie = { kind: 'die', label: 'Fate', faces: [{ label: 'Blank' }, { label: 'Wild', image: '/wild.svg' }], id: 'd2', face: 0, location: { component: 'cup' } };
+  const labelFace = findAll(pieceEl(labelDie), (n) => n.classList && n.classList.contains('die-face'));
+  assert(labelFace.length === 1 && labelFace[0].textContent === 'Blank',
+    'a custom die with label faces renders the current face\'s label — the model is the list, not pips');
+  const imgFace = findAll(pieceEl({ ...labelDie, face: 1 }), (n) => n.tagName === 'IMG');
+  assert(imgFace.length === 1 && imgFace[0].src === '/wild.svg',
+    'a face declaring an image renders that image');
+
+  const template = supplyPieceEl({ kind: 'supply', id: 'dice-supply', label: 'Dice', count: 5, remaining: 5, piece: d6 });
+  const templateFaces = findAll(template, (n) => n.classList && n.classList.contains('die-face'));
+  assert(template.classList.contains('die') && templateFaces.length === 1 && templateFaces[0].textContent === 'D6',
+    'a supply\'s die template shows the die\'s own label (it has no current face yet)');
+
+  // The Roll control: present exactly when the zone holds dice, naming
+  // them, and reporting the zone through env.rollDice.
+  const cupZone = { kind: 'zone', id: 'cup', label: 'Dice cup' };
+  const cupDice = [0, 1, 2].map((i) => ({ ...d6, id: `cd${i}`, face: i, location: { component: 'cup' } }));
+  const cupView = { piecesAt: (id) => (id === 'cup' ? cupDice : []), ghostsAt: () => [], removedAt: () => [], seats: [] };
+  let rolledZone = null;
+  const cupEl = zoneComponentEl(cupZone, cupView, { rollDice: (comp) => { rolledZone = comp; } });
+  const rollBtns = findAll(cupEl, (n) => n.classList && n.classList.contains('roll-dice-btn'));
+  assert(rollBtns.length === 1 && rollBtns[0].textContent === 'Roll 3 dice',
+    'a zone holding dice shows a Roll control naming how many dice it will roll');
+  fireClick(rollBtns[0]);
+  assert(rolledZone === cupZone, 'the Roll control reports its zone through env.rollDice');
+
+  const plainEl = zoneComponentEl(cupZone, emptyView, { rollDice: (comp) => { rolledZone = comp; } });
+  assert(findAll(plainEl, (n) => n.classList && n.classList.contains('roll-dice-btn')).length === 0,
+    'a zone with no dice shows no Roll control');
+
+  // A zone declaring roll: false offers no control however many dice
+  // it holds — the keepers in a held zone are never re-rollable in
+  // place (the servers refuse the roll itself; this is the render
+  // half of the same declaration).
+  const heldZone = { kind: 'zone', id: 'cup', label: 'Held dice', roll: false };
+  const heldEl = zoneComponentEl(heldZone, cupView, { rollDice: (comp) => { rolledZone = comp; } });
+  assert(findAll(heldEl, (n) => n.classList && n.classList.contains('roll-dice-btn')).length === 0 &&
+    findAll(heldEl, (n) => n.classList && n.classList.contains('die')).length === 3,
+    'a zone declaring roll: false renders its dice but NO Roll control');
+  const trayZone = { kind: 'zone', id: 'cup', label: 'Dice tray' };
+  const trayEl = zoneComponentEl(trayZone, cupView, { rollDice: (comp) => { rolledZone = comp; } });
+  assert(findAll(trayEl, (n) => n.classList && n.classList.contains('roll-dice-btn')).length === 1,
+    'a zone without the declaration (the tray) keeps its Roll control — rerolls happen there');
+}
+
+// --- Scorecard -------------------------------------------------------------------
+// A grid of fillable text cells: declared rows down the left, one
+// column per seat (claimed seat → username header, unclaimed → its
+// "Player N" label). Sum rows are display-time computation over the
+// numeric fillable cells above them — never inputs, never stored.
+{
+  assert(scorecardCellNumber('5') === 5 && scorecardCellNumber(' 2.5 ') === 2.5 &&
+    scorecardCellNumber('') === 0 && scorecardCellNumber('—') === 0 && scorecardCellNumber('used') === 0,
+    'a cell\'s number is the number its text names — blank and non-numeric text count as 0');
+  const sumComp = {
+    rows: [
+      { id: 'a', label: 'A' }, { id: 'b', label: 'B' },
+      { id: 'sub', label: 'Subtotal', sum: true },
+      { id: 'c', label: 'C' }, { id: 'total', label: 'Total', sum: true },
+    ],
+    cells: { a: { P1: '3' }, b: { P1: '4' }, c: { P1: '10' } },
+  };
+  assert(scorecardSum(sumComp, 'sub', 'P1') === 7 && scorecardSum(sumComp, 'total', 'P1') === 17 &&
+    scorecardSum(sumComp, 'total', 'P2') === 0,
+    'a sum row adds the numeric fillable cells above it in its column — including rows below an earlier sum row, which itself contributes nothing');
+  assert(scorecardSumText(17) === '17' && scorecardSumText(2.5) === '2.5',
+    'sums display whole numbers plainly and fractions trimmed');
+
+  const seats = [
+    { id: 'P1', label: 'Player 1', username: 'Tyler' },
+    { id: 'P2', label: 'Player 2', username: null },
+  ];
+  const card = {
+    kind: 'scorecard', id: 'card', label: 'Scorecard',
+    rows: [
+      { id: 'ones', label: 'Ones' },
+      { id: 'chance', label: 'Chance' },
+      { id: 'total', label: 'Total', sum: true },
+    ],
+    cells: { ones: { P1: '3' }, chance: { P1: '17', P2: '—' } },
+  };
+  let committed = null;
+  const el = scorecardEl(card, { seats }, {
+    scorecardCellSet: (comp, row, seat, text) => { committed = { comp, row, seat, text }; },
+  });
+  const headers = findAll(el, (n) => n.classList && n.classList.contains('scorecard-seat'))
+    .map((n) => n.textContent);
+  assert(headers.join('|') === 'Tyler|Player 2',
+    'the column headers are the seats: the claiming username, else the "Player N" label');
+  const inputs = findAll(el, (n) => n.classList && n.classList.contains('scorecard-cell'));
+  assert(inputs.length === 4, 'every fillable cell is a text input (2 rows × 2 seats) — the sum row has none');
+  const p1Chance = inputs.find((i) => i.dataset.row === 'chance' && i.dataset.seat === 'P1');
+  const p2Ones = inputs.find((i) => i.dataset.row === 'ones' && i.dataset.seat === 'P2');
+  assert(p1Chance.value === '17' && p2Ones.value === '' && p1Chance.inputMode === 'numeric',
+    'inputs carry the cells\' text (blank where unfilled) and the numeric keyboard hint');
+  const sums = findAll(el, (n) => n.classList && n.classList.contains('scorecard-sum'))
+    .map((n) => n.textContent);
+  assert(sums.join('|') === '20|0',
+    'the Total row shows the computed sums (3 + 17 for Tyler; the dash counts as 0 for Player 2)');
+  // Committing: a changed value reports through env; an unchanged one doesn't.
+  p2Ones.value = '4';
+  for (const fn of p2Ones.listeners.change || []) fn({ target: p2Ones });
+  assert(committed && committed.comp === card && committed.row === 'ones' &&
+    committed.seat === 'P2' && committed.text === '4',
+    'committing a changed cell reports (scorecard, row, seat, text) through env.scorecardCellSet');
+  committed = null;
+  for (const fn of p1Chance.listeners.change || []) fn({ target: p1Chance });
+  assert(committed === null, 'an unchanged cell commits nothing — tabbing through the card is free');
+}
+
+// --- Scorecard row hints ---------------------------------------------------------
+// A row may declare a `hint` — a short explanation of what the row
+// scores — rendered quietly under the label. A row without one renders
+// exactly as before: the bare label text, no extra elements.
+{
+  const hintCard = {
+    kind: 'scorecard', id: 'card2', label: 'Scorecard',
+    rows: [
+      { id: 'ones', label: 'Ones', hint: 'Add up all your 1s' },
+      { id: 'chance', label: 'Chance' },
+      { id: 'total', label: 'Total', sum: true, hint: 'Everything above, added up' },
+    ],
+    cells: {},
+  };
+  const seats = [
+    { id: 'P1', label: 'Player 1', username: 'Tyler' },
+    { id: 'P2', label: 'Player 2', username: null },
+  ];
+  const el = scorecardEl(hintCard, { seats }, {});
+  const hints = findAll(el, (n) => n.classList && n.classList.contains('scorecard-row-hint'))
+    .map((n) => n.textContent);
+  assert(hints.join('|') === 'Add up all your 1s|Everything above, added up',
+    'a declared hint renders with its row — on a fillable row and on a sum row alike');
+  const names = findAll(el, (n) => n.classList && n.classList.contains('scorecard-row-name'))
+    .map((n) => n.textContent);
+  assert(names.join('|') === 'Ones|Total',
+    'a hinted row still shows its label, in the name span above the hint');
+  const labelCells = findAll(el, (n) => n.classList && n.classList.contains('scorecard-row-label'));
+  assert(labelCells.length === 3 && labelCells[1].textContent === 'Chance' &&
+    labelCells[1].children.length === 0,
+    'a row without a hint renders exactly as before: the bare label, no hint element');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -39,14 +39,19 @@ assert(view.removed.length === 0, 'nothing marked removed');
 view = computeGhosts(pub, [{ ...spawnTurn, open: true, actions: spawnTurn.actions.slice(0, 1) }], 'tyler');
 assert(view.ghosts.length === 1, 'an open/draft pending turn ghosts as well');
 
-// Move: ghost at the destination, no ghost at the origin, not a spawn.
+// Move: ghost at the destination, AND the origin piece itself is
+// marked taken-from-here (Tyler, 15 Dec 2026: the render must ghost
+// the moved piece at its origin with the cross on it — not leave it
+// solid and just add a new ghost at the destination).
 const moveTurn = {
   actor: 'tyler', status: 'pending', open: true, prevState,
   actions: [{ type: 'piece_moved', actor: 'tyler', payload: { pieceId: 'p1', to: { component: 'board', cell: 8 } } }],
 };
 view = computeGhosts(pub, [moveTurn], 'tyler');
 assert(view.ghosts.length === 1 && view.ghosts[0].kind === 'moved' && view.ghosts[0].piece.location.cell === 8,
-  'a pending move ghosts at its destination only');
+  'a pending move ghosts at its destination');
+assert(view.removed.length === 1 && view.removed[0].piece.id === 'p1' && view.removed[0].piece.location.cell === 0,
+  'a pending move marks the origin piece itself as taken-from-here');
 
 // Spawn then move within the same turn folds to the final cell.
 const spawnMove = {
