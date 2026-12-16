@@ -37,6 +37,7 @@ import {
   draftSubmission,
   serializeDraft,
   restoreDraft,
+  foldOwnPendingTurns,
 } from '../web/optimistic.js';
 
 let failures = 0;
@@ -296,6 +297,87 @@ assert(!r.ok && shapeOf(clientSummary) === beforeBad,
   assert(restored.redoStack.length === 0, 'draft: the redo stack is session-only (not persisted)');
   assert(restoreDraft('{not json') === null && restoreDraft(null) === null,
     'draft: corrupt saved data restores as no draft');
+}
+
+// --- foldOwnPendingTurns: my submitted turn as though approved -------------
+// Tyler (16 Dec 2026): no ghosting for moves submitted by self — the
+// board folds the viewer's own SUBMITTED pending turns over the public
+// state and shows the final state. The pins: only the viewer's own
+// submitted (closed) entries fold; the fold is approveTurn's fold
+// (recorded spawn ids honoured, a taken id remapped); a broken entry
+// is skipped without blocking the others; the input is never mutated.
+{
+  const rt = createRuntime(setup, 'pending-fold-table', null);
+  const base = summarize(rt, null);
+  const baseShape = shapeOf(base);
+  const rec = (type, payload) => ({ type, actor: 'alice', payload, key: null, at: 6000 });
+  const entries = [
+    {
+      id: 'pending-1', actor: 'alice', status: 'pending', open: false,
+      actions: [
+        rec('piece_spawned', { fromSupply: 'tokens', to: { component: 'board', cell: 4 }, pieceId: 'p1' }),
+        rec('piece_moved', { pieceId: 'p1', to: { component: 'board', cell: 5 } }),
+        rec('counter_changed', { counterId: 'score', delta: 2 }),
+      ],
+    },
+    // Someone else's submitted turn: never folds for alice.
+    {
+      id: 'pending-2', actor: 'bob', status: 'pending', open: false,
+      actions: [rec('piece_spawned', { fromSupply: 'tokens', to: { component: 'board', cell: 0 }, pieceId: 'p9' })],
+    },
+    // Alice's still-open (collecting) entry: keeps the ghost overlay.
+    {
+      id: 'pending-3', actor: 'alice', status: 'pending', open: true,
+      actions: [rec('piece_spawned', { fromSupply: 'tokens', to: { component: 'board', cell: 1 }, pieceId: 'p8' })],
+    },
+    // Alice's rejected entry: never lands, never folds.
+    {
+      id: 'pending-4', actor: 'alice', status: 'rejected', open: false,
+      actions: [rec('piece_spawned', { fromSupply: 'tokens', to: { component: 'board', cell: 2 }, pieceId: 'p7' })],
+    },
+    // Alice's broken entry (the table moved under it): skipped whole.
+    {
+      id: 'pending-5', actor: 'alice', status: 'pending', open: false,
+      actions: [rec('piece_moved', { pieceId: 'nope', to: { component: 'board', cell: 3 } })],
+    },
+    // A later good entry still folds — the broken one blocks nothing.
+    {
+      id: 'pending-6', actor: 'alice', status: 'pending', open: false,
+      actions: [rec('piece_spawned', { fromSupply: 'deck', to: { component: 'board', cell: 6 }, pieceId: 'p2' })],
+    },
+    // A spawn whose recorded id is already taken in the fold (p1, by
+    // pending-1): remapped to a fresh id, like approveTurn does.
+    {
+      id: 'pending-7', actor: 'alice', status: 'pending', open: false,
+      actions: [rec('piece_spawned', { fromSupply: 'tokens', to: { component: 'board', cell: 7 }, pieceId: 'p1' })],
+    },
+  ];
+  const { summary: folded, foldedIds } = foldOwnPendingTurns(base, entries, 'alice');
+  assert([...foldedIds].sort().join(',') === 'pending-1,pending-6,pending-7',
+    'pending fold: exactly alice\'s clean submitted entries fold (bob\'s, the open one, the rejected one and the broken one do not)');
+  assert(folded.pieces.p1 && folded.pieces.p1.location.cell === 5,
+    'pending fold: the spawned-then-moved piece sits at its post-turn cell');
+  assert(folded.pieces.p2 && folded.pieces.p2.label === 'Gamma' && folded.pieces.p2.location.cell === 6,
+    'pending fold: the stack draw deals the top prototype (Gamma) under its recorded id');
+  const remapped = Object.values(folded.pieces).find((p) => p.location.cell === 7);
+  assert(remapped && remapped.id !== 'p1' && folded.pieces.p1.location.cell === 5,
+    'pending fold: a taken spawn id is remapped — the original piece keeps its home');
+  assert(Object.keys(folded.pieces).length === 3,
+    'pending fold: exactly the folded entries\' pieces are on the board');
+  assert(folded.components.find((c) => c.id === 'score').value === 2,
+    'pending fold: the counter change applies too (the whole turn, not just pieces)');
+  assert(folded.components.find((c) => c.id === 'tokens').remaining === 1 &&
+    folded.components.find((c) => c.id === 'deck').remaining === 2,
+    'pending fold: supply stock counts down on both supplies');
+  assert(shapeOf(base) === baseShape && Object.keys(base.pieces).length === 0,
+    'pending fold: the public summary it folded over is not mutated');
+
+  const none = foldOwnPendingTurns(base, entries, 'carol');
+  assert(none.summary === base && none.foldedIds.size === 0,
+    'pending fold: a viewer with no submitted turn of their own gets the public summary untouched');
+  const anon = foldOwnPendingTurns(base, entries, null);
+  assert(anon.summary === base && anon.foldedIds.size === 0,
+    'pending fold: no viewer, no fold');
 }
 
 console.log(failures === 0 ? '\nPASS' : `\nFAIL (${failures} assertion(s) failed)`);

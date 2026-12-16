@@ -1178,8 +1178,11 @@ try {
     }
     assert(bad === null, `splendor board geometry: no overlaps (frames excepted), nothing out of bounds${bad ? ` (${bad})` : ''}`);
   }
-  assert(!('at' in spc['p1-prestige']) && !('at' in spc['p2-prestige']),
-    'splendor prestige counters carry no board placement (side panel)');
+  assert(
+    spc['p1-prestige'].at && spc['p2-prestige'].at &&
+      spc['p1-prestige'].at.x === 8.45 && spc['p2-prestige'].at.x === 13.55 &&
+      spc['p1-prestige'].at.y === 9.2 && spc['p2-prestige'].at.y === 9.2,
+    'splendor prestige counters are placed on the board as tiles beside the nobles row (canvas evolution, 16 Dec 2026 — they used to sit in the side panel)');
   assert(!spc['p1-gem-emerald'] && !spc['p2-gem-gold'],
     'splendor has no held-gem counters — held gems are the stock of the pool supplies');
   assert(noblePieces.every((p) => typeof p.location.x === 'number' && typeof p.location.y === 'number'),

@@ -126,8 +126,8 @@ assert(componentsPanel.hidden === false && tttPanel.hidden === true && splendorP
 
 // --- Components tab --------------------------------------------------------------
 const componentSections = findAll(componentsPanel, hasClass('gallery-item'));
-assert(componentSections.length === 45,
-  `the Components tab holds all 45 sections — the 36 catalogue sections plus the nine storybook kind groups (found ${componentSections.length})`);
+assert(componentSections.length === 46,
+  `the Components tab holds all 46 sections — the 37 catalogue sections plus the nine storybook kind groups (found ${componentSections.length})`);
 const sectionByHeading = (text) =>
   componentSections.find((s) => findAll(s, (n) => n.tagName === 'H3').some((h) => h.textContent === text));
 
@@ -323,7 +323,10 @@ assert(spDrift === null,
     assert(titles.join('|') === 'Janelle|Tyler',
       `Splendor story ${i + 1}: each player frame carries its player's name as its title (found ${titles.join('|')})`);
     // No band component touches its frame: every p1-*/p2-* slot sits
-    // at least 0.15 units inside the frame rect on every side.
+    // at least 0.15 units inside the frame rect on every side. The
+    // prestige counter tiles are not band components — they sit on
+    // the board in the strip beside the nobles row — so they are
+    // excluded here (their placement is the drift pin's business).
     for (const p of [1, 2]) {
       const frame = slotOf(sec, `p${p}-frame`);
       const fx = (pctOf(frame, 'left') / 100) * SP_BOARD.w;
@@ -332,7 +335,8 @@ assert(spDrift === null,
       const fh = (pctOf(frame, 'height') / 100) * SP_BOARD.h;
       const inside = findAll(sec, hasClass('board-slot'))
         .filter((s) => s.dataset.componentId.startsWith(`p${p}-`) &&
-          s.dataset.componentId !== `p${p}-frame`)
+          s.dataset.componentId !== `p${p}-frame` &&
+          findAll(s, hasClass('counter-tile')).length === 0)
         .every((s) => {
           const x = (pctOf(s, 'left') / 100) * SP_BOARD.w;
           const y = (pctOf(s, 'top') / 100) * SP_BOARD.h;
@@ -344,10 +348,13 @@ assert(spDrift === null,
       assert(inside, `Splendor story ${i + 1}: every Player ${p} band component sits inside its frame with a clean margin — nothing touches the border`);
     }
   }
-  const spCounters = findAll(spSections[0], hasClass('counter-row'))
-    .map((r) => (r.children[0] ? r.children[0].textContent : ''));
+  const spCounters = findAll(spSections[0], hasClass('counter-tile'))
+    .map((t) => {
+      const label = findAll(t, hasClass('counter-tile-label'))[0];
+      return label ? label.textContent : '';
+    });
   assert(spCounters.join('|') === 'Tyler Prestige|Janelle Prestige',
-    'the Splendor prestige counters take the seat-name rule, as on a real table (the fixtures declare their seats, like the config)');
+    'the Splendor prestige counters ride on the board as tiles and take the seat-name rule, as on a real table (the fixtures declare their seats, like the config)');
 }
 const freshPieces = findAll(spSections[0], hasClass('piece'));
 assert(freshPieces.length >= 15,

@@ -1,1 +1,60 @@
-{"events":[{"payload":{"component":{"cols":3,"id":"board","kind":"grid","label":"Board","rows":3}},"type":"component_added"},{"payload":{"component":{"count":5,"id":"x-supply","kind":"supply","label":"Crosses supply","piece":{"kind":"cross","label":"✕"}}},"type":"component_added"},{"payload":{"component":{"count":5,"id":"o-supply","kind":"supply","label":"Noughts supply","piece":{"kind":"nought","label":"○"}}},"type":"component_added"}],"id":"tic-tac-toe","name":"Tic-Tac-Toe","seats":[{"id":"X","label":"Crosses"},{"id":"O","label":"Noughts"}]}
+{
+    "events": [
+        {
+            "payload": {
+                "component": {
+                    "cols": 3,
+                    "id": "board",
+                    "kind": "grid",
+                    "label": "Board",
+                    "rows": 3
+                }
+            },
+            "type": "component_added"
+        },
+        {
+            "payload": {
+                "component": {
+                    "count": 5,
+                    "id": "x-supply",
+                    "kind": "supply",
+                    "label": "Crosses supply",
+                    "piece": {
+                        "kind": "cross",
+                        "label": "\u2715"
+                    },
+                    "seat": "X"
+                }
+            },
+            "type": "component_added"
+        },
+        {
+            "payload": {
+                "component": {
+                    "count": 5,
+                    "id": "o-supply",
+                    "kind": "supply",
+                    "label": "Noughts supply",
+                    "piece": {
+                        "kind": "nought",
+                        "label": "\u25cb"
+                    },
+                    "seat": "O"
+                }
+            },
+            "type": "component_added"
+        }
+    ],
+    "id": "tic-tac-toe",
+    "name": "Tic-Tac-Toe",
+    "seats": [
+        {
+            "id": "X",
+            "label": "Crosses"
+        },
+        {
+            "id": "O",
+            "label": "Noughts"
+        }
+    ]
+}

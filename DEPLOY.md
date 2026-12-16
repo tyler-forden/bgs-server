@@ -2604,3 +2604,328 @@ Tyler reviewed the gallery draft (gold column with the nobles zone beneath, the 
 - **Tests:** all 29 unit suites PASS on Node (gallery 79 — the drift pin plus the retained title/inset/behaviour pins; render 207). e2e PASS on Node AND under `wrangler dev` (its Splendor geometry pins moved to the saved layout: board 19 × 30.25, the gold/nobles/reserved columns, divider and frames with their seat declarations, the reserved `stack` and nobles fan/sort pins). A fresh-table harness on the local server (real page, 14/14): deal correct (decks 36/26/16, twelve face-up cards, three nobles), nobles zones present and empty, reserved zones declare `stack: 'vertical'`, the bundled brief carries the new nobles wording with no stale text, and a noble moved into p1-nobles renders inside the slot through the vertical fan, with the claimed P1 frame titled "Tyler".
 - **Deploy:** manifest regenerated (39 assets, unchanged count), fresh esbuild bundle verified to carry the new setup (`p1-nobles`) and the new brief text before upload, script-only via deploy-bgs.py, migration old_tag v1, deployment `90c8bc2840db48e7b645ad2d42c27656`, live 16 Dec 2026 ~13:27 AWST.
 - **Live verification:** GET / → 200; served /gallery.js and /render.js byte-identical to the local files (cache-busted fetch). A fresh live Splendor scratch table (t-21657686, deleted afterwards, post-delete read 404) dealt the SAVED layout: board 19 × 30.25, decks 36/26/16, 12/12 slots filled, three shop nobles, both player nobles zones present and empty, reserved zones declaring `stack: 'vertical'` with no fan, frames declaring their seats; a noble moved into p1-nobles landed there. Protected tables: t-4554bcee AND t-ec4ac00e both read back via bgs.py BYTE-IDENTICAL (state and ledger, md5-matched) across the deploy — no live play landed during the window. NOT pushed to GitHub (per the task brief).
+
+## True long polling on the sync read — 16 Dec 2026
+
+Tyler, mid session-GM trial: "make the long poll change so its
+instant" — a waiting GM session agent should be woken the moment a
+table changes, not on its next 10-second check.
+
+- **The change.** `GET /api/tables/:id/sync` gains `?wait=<seconds>`
+  (clamped 1–25; absent or 0 = the old behaviour byte for byte). With
+  a version that already differs, the answer is today's immediate
+  delta. With a MATCHING version, the Worker hands the request to the
+  table's Durable Object (`/sync-wait`), which re-checks the version
+  against the runtime (a change can land between the Worker's stamp
+  read and the hold) and then HOLDS it: an in-memory waiter set on
+  the object, settled by `persist()` the moment a mutation moves the
+  table past the held version — the response is the ordinary
+  changed-sync payload for that reader, composed by the same
+  `syncBody` the `/sync` route now shares — or by the wait's own
+  timeout, answering `{changed:false}` at the current version. The
+  hold awaits a promise and touches no storage, so the object keeps
+  processing other requests during it (the submission that ends the
+  hold is one). A 404 from `/sync-wait` (an object still running
+  pre-long-poll code during rollout) falls back to the stamp's
+  no-change answer; the reader's next poll retries. The local server
+  mirrors the hold exactly (a waiter set settled from
+  `refreshStamp`), so the behaviour cannot drift between runtimes.
+  Redaction is unchanged by construction: a woken waiter receives
+  precisely what a plain sync read for the same user would return.
+- **Tests:** new `test/longpoll.test.js` (25 assertions: no-wait
+  parity, wait + stale version immediate, wait timeout, wake on a
+  movement, a state read served promptly during an outstanding hold,
+  wake on a GM-table submission carrying the waiting turn, and the
+  wait=60 → ~25s clamp) PASS against BOTH the local Node server and
+  `wrangler dev`. All 30 unit suites PASS; e2e PASS on Node AND under
+  `wrangler dev`.
+- **Deploy:** manifest regenerated (39 assets, unchanged count),
+  fresh esbuild bundle verified to carry `sync-wait` / `settleWaiters`
+  before upload, script-only via deploy-bgs.py, migration old_tag v1,
+  deployment `22fa22a7-aeab-45fa-bdf2-532943fb9004`, live 16 Dec 2026
+  16:54 AWST.
+- **Live verification:** GET / → 200. Scratch GM table t-c51644fe
+  (deleted afterwards, post-delete read 404): a `wait=25` hold placed
+  as the GM returned **2.53s after it started and ~0.5s after a
+  submission landed 2s into the hold**, with `changed:true`, the
+  waiting turn in `pending`, and the pending version moved 0 → 1.
+  Protected tables: t-4554bcee AND t-ec4ac00e both read back via
+  bgs.py BYTE-IDENTICAL (state and ledger, md5-matched) across the
+  deploy — no live play landed during the window. NOT pushed to
+  GitHub (per the task brief).
+- **Redeployed 16 Dec 2026** (script-only update, same API route):
+  in-table CHAT, inline with the ledger (Tyler's scope, with his
+  amendment: chat lives IN the ledger, not a separate store, and the
+  ledger view filters All / Chat only / Ledger only). A message is a
+  new movement type `chat_posted` (payload `{text}`, capped at 500
+  chars, exported as `CHAT_TEXT_MAX`) appended ONLY by the new engine
+  operation `postChat` as a standalone closed entry — the ledger-note
+  mechanics: it never folds into an open turn, `appendAction` and
+  `submitTurnBatch` both refuse the type, and it changes NO game
+  state (the fold is the eventCount bump alone), so it wakes the
+  long poll and the directory's activity clock while pendingCount /
+  pendingVersion never move. Who may post: any named user on an open
+  table; on a GM table, a seated player or the GM. Idempotent per
+  key, like every append. Posting has its own route,
+  `POST /api/tables/:id/chat` (both servers, both forwarding
+  regexes), deliberately not the events route — a post is never
+  refused by turn/stale-state checks. UNDO SKIPS CHAT: the target is
+  the last GAME entry (the open entry, else the newest non-chat
+  closed entry); trailing chat entries survive in place, their folds
+  re-applied, and survivors renumber so entry seq == ledger index
+  (redactEntry reconstructs by it) — chat itself is never undone and
+  never blocks undo, and with only setup + chat left, undo refuses.
+  foldLog routes chat actions through postChat (like rolls through
+  the roll operation), so rebuilds keep the entry boundaries;
+  checkpoint reconstruction folds them as the eventCount bump they
+  are. Playback plans nothing for a chat entry (no visual actions).
+  GM support: `gmContext` gains a `chat` field —
+  `{latestSeq, recent}`: the newest message's action seq (null when
+  nobody has spoken) and the last 5 messages as
+  `{seq, entrySeq, actor, text, at}` — so a woken GM can tell a
+  waiting question from nothing happening on the one read it already
+  makes, and answers by posting its own chat message as the GM.
+  Client: a Chat panel block (input + Send, Enter sends; posting
+  bypasses the draft/optimistic machinery and does not cancel
+  playback) between Annotate and Ledger; `ledgerEntryEl` renders a
+  chat entry as a chat block ("Chat — <name>" header, speaker in
+  bold, the real #seq, the usual timestamp label); the filter
+  buttons switch `filterLedgerEntries` over the entries as served
+  (same objects — true numbering in every view) and the choice
+  persists in localStorage (`bgs-ledger-view`, the GM accordion's
+  pattern). Gallery: one new Components section rendering a chat
+  entry through the same builder (section count pin 45 → 46).
+- **Tests:** new `test/chat.test.js` (68 assertions: post shape and
+  state-neutrality, validation and the cap, idempotent retry, both
+  movement-path refusals, GM-table poster gate, chat during an open
+  turn, chat around a pending turn through a gmRule approval, the
+  gmContext chat read, undo skipping chat incl. the setup refusal,
+  checkpoint/stateAtEntry reconstruction and restore across 27
+  interleaved entries, playback skipping chat, the render/filter/
+  persistence pins under jsdom, and the HTTP route + long-poll wake
+  + undo over the wire) PASS against the local Node server AND
+  under `wrangler dev`. All 31 unit suites PASS; e2e PASS on Node
+  AND under `wrangler dev`; longpoll PASS under `wrangler dev`.
+- **Deploy:** manifest regenerated (39 assets, unchanged count),
+  fresh esbuild bundle verified to carry `chat_posted` / `postChat`
+  / `ledger-view` before upload, script-only via deploy-bgs.py,
+  migration old_tag v1, deployment
+  `d4f4f6fc8d6747f2bae0cb9e6f1c5cb3`, live 16 Dec 2026 ~17:37 AWST.
+- **Live verification:** scratch GM table t-162ad5b0 and scratch
+  open table t-3a780fdb (both deleted afterwards, post-delete reads
+  404; the pair from a crashed first verification run deleted too):
+  a player chat post landed inline in the live ledger as its own
+  entry; gm-context carried the question in `chat.recent` with
+  `chat.latestSeq` == its seq; the GM answered with its own chat
+  post; a held `wait=25` long poll returned `changed:true` in 2.62s
+  (~0.6s after the waking post) with the post-chat eventCount; on
+  the open table, undo after a chat post reverted the previous game
+  entry and the message survived; the served page carries the chat
+  input + filter buttons and the served app.js the wiring (DOM
+  rendering itself is pinned by the jsdom suites — no live-browser
+  check was run). Protected tables: t-4554bcee AND t-ec4ac00e both
+  read back via bgs.py BYTE-IDENTICAL (state and ledger, md5-
+  matched) across the deploy. NOT pushed to GitHub (per the task
+  brief). Follow-ups NOT in this build (per the approved scope):
+  briefing the live session GM on t-b5862ec9 with the chat contract,
+  and the cold-GM watcher waking on unanswered chat questions.
+
+- **Redeployed 16 Dec 2026 ~19:46 AWST** (script-only update, same
+  API route): **no ghosting for your own submitted turn** (Tyler's
+  Quick Note, picked 16 Dec 2026: "Don't do piece ghosting for moves
+  submitted by self, just show final state as though the turn is
+  approved"). Client-only; no server/engine change. How it works:
+  `web/optimistic.js` gains `foldOwnPendingTurns` — the viewer's own
+  SUBMITTED pending entries (status 'pending', closed) fold over the
+  CURRENT public summary with the browser's engine fold, mirroring
+  `approveTurn`'s own fold (recorded spawn ids honoured; a stored id
+  already taken on the table is remapped to a fresh id for the rest
+  of the batch; an entry whose actions no longer apply cleanly is
+  skipped whole, never blocks the others, and keeps the ghost
+  overlay). `web/app.js` renders from that folded summary
+  (`ownPendingView`, a third layer of `effectiveSummary` below the
+  draft and playback, cached on the identity of the summary/pending
+  inputs) and excludes exactly the folded entries from
+  `computeGhosts`. Scope held: drafting is untouched (a probe of the
+  wired page before the change confirmed the draft renders the moved
+  piece solid at its destination — pinned as-is); other players'
+  turns, open entries, history/replay and playback are untouched; the
+  GM's view of a submitted turn still ghosts exactly as before; the
+  pending status/lock text is unchanged — board rendering only. A
+  rejection drops the entry from the pending list, the fold goes with
+  it, and the board falls back to the public state (pinned in the
+  suite). Files: web/app.js, web/optimistic.js, web/ghost.js (header
+  note only), worker/web-assets.js (regenerated), web/engine.js
+  (refreshed copy, unchanged), test/optimistic.test.js (extended),
+  test/clientghost.test.js (rewritten for the submitter's view),
+  test/clientghostgm.test.js (new — the GM's ghost view).
+- **Tests:** all 32 unit suites PASS on Node (optimistic gains 11
+  fold pins: only own submitted entries fold, stack draws and the
+  taken-id remap match approveTurn, the counter/stock fold too, a
+  broken entry blocks nothing, inputs never mutated; clientghost
+  pins the draft rendering, the folded pending rendering — moved
+  card solid exactly once at its destination, returned card absent,
+  zero ghost elements, legend hidden — and the rejection fallback;
+  clientghostgm pins the GM's crossed-ghost-at-origin + preview
+  rendering and its legend wording); e2e PASS on Node AND under
+  `wrangler dev`.
+- **Deploy:** manifest regenerated (39 assets, unchanged count),
+  fresh esbuild bundle verified to carry `foldOwnPendingTurns`
+  before upload, script-only via deploy-bgs.py, migration old_tag
+  v1, deployment `f10e07c6b9584ffb9f3491818f265b88`, live 16 Dec
+  2026 ~19:46 AWST.
+- **Live verification:** scratch GM table t-bcb5f228 (created,
+  verified, deleted; post-delete read 404): seats claimed, a turn
+  submitted as the player over the wire returned pending-1, and the
+  pending entry as served to the submitter carries everything the
+  fold reads (status 'pending', open false, a full prevState — 15
+  pieces / 56 components — and the enriched action with its resolved
+  pieceId); the served /app.js and /optimistic.js both carry
+  `foldOwnPendingTurns`. (An earlier scratch table, t-6ebc9106, was
+  created and deleted in a first attempt that confirmed the GM
+  token's actor pinning — seat claims/submission as a player go
+  unauthenticated, as the browser does.) DOM rendering itself is
+  pinned by the jsdom suites — no live-browser check was run from
+  this VM. Protected tables: t-4554bcee AND t-ec4ac00e both read
+  back via bgs.py BYTE-IDENTICAL (state and ledger, md5-matched)
+  across the deploy. NOT pushed to GitHub (per the task brief).
+- **Redeployed 16 Dec 2026 ~20:25 AWST** (script-only update, same
+  API route): **the canvas-evolution redesign of the table screen**
+  (scoped with Tyler in chat 16 Dec 2026 through three mock-ups and
+  approved by him: "Nice one. Do that. Go. Make it look nice for
+  splendor as main focus"). Client-only; no server/engine change, no
+  change to ledger semantics, GM flow, drafts, sealed rolls,
+  playback, or sync/long-poll. What changed: (1) the table page's
+  header is one slim row — hamburger, the game's name, and a TURN
+  PILL at the right (new pure helpers in web/render.js:
+  `turnPillText` mirrors the status block's derivation — simultaneous
+  phase awaiting first, then the current_turn marker, with the
+  viewer's own submitted turn outranking the stale marker as
+  "Waiting for the GM"; it reads the client's LIVE pending list,
+  because a submission advances the sync watermarks past itself and
+  the summary's pending copy can lag one ruling behind). The
+  username input, join box, table-id label and hint paragraph left
+  the header. (2) Joining is its own screen: new web/join.html +
+  web/join.js (table id/link field — `tableIdFrom` in
+  web/url-params.js accepts a pasted link or a bare id — name field,
+  Join, links to Games and New game); opening `/` with no table id
+  redirects there; player links skip it as before; name changing
+  lives in the hamburger (web/name.js gained an `?edit=1` mode).
+  (3) The table screen is a fixed full-viewport shell
+  (`body.table-page`, 100dvh, no page scroll); the board area flexes
+  to fill; the approved Splendor layout proportions are unchanged.
+  (4) Counters declared with an `at` placement now render ON the
+  board as tiles (web/render.js `counterTileEl`; −/+ buttons ride
+  the existing counter_changed path; playback ticks tiles by
+  data-counter-id) — and the saved Splendor setup (NEW tables only)
+  declares its two prestige counters as tiles in the empty strip
+  right of the nobles row (p1 {x:8.45,y:9.2,w:4.9,h:2.6}, p2
+  {x:13.55,y:9.2,w:4.9,h:2.6}). DEVIATION from the brief's "in the
+  player bands", recorded deliberately: the approved bands are
+  packed exactly edge-to-edge and the gallery pins a ≥0.15
+  frame-margin invariant for band slots, so any in-band tile would
+  overlap a pool/zone or move an approved placement; the strip is
+  the board's one empty area and nothing approved moved. Counters
+  NOT placed on a board (every existing table) still render, in the
+  sheet's Table view. (5) A floating action cluster rides the canvas
+  with the zoom controls (which moved to bottom-right): Submit turn
+  on GM tables (primary), draft Undo/Redo/Discard while drafting,
+  End turn ONLY on open tables; the sheet's copies hide while a
+  canvas exists; board-less games keep the panel actions as their
+  only home. (6) A slim chat bar at the bottom shows the latest
+  chat message; tapping it (or its Table button) pops a bottom
+  sheet over the canvas — a right-side drawer on wide screens —
+  with Table / Chat / Ledger tabs holding everything the old side
+  panel held (status, seats, markers, GM accordion/brief/pending/
+  pass-play, scorecards, annotate, off-board counters, fallback
+  actions) plus the chat composer and the ledger with its
+  All/Chat/Ledger filter. (7) A legend strip renders on the canvas
+  from generic declared state only (new pure helpers `seatSymbols`
+  / `legendItems`: a seat's glyph is the ≤2-char label of a piece a
+  supply declares for that seat); tic-tac-toe's supplies now
+  declare their seats (✕/○ legend); Splendor declares none, so it
+  gets no strip — its frames already title the players. The
+  component gallery gained the placed-counter story and the
+  Splendor stories now render the prestige tiles (the off-board
+  Counters panel is gone from them). Yahtzee's scorecard stays
+  rendered in the canvas area, stacked under its board as before,
+  rather than moving into the sheet — filling cells mid-turn from
+  inside a sheet would be worse, and nothing is lost; the sheet's
+  Table view carries the same scorecard block for board-less
+  tables. Files: web/index.html (rewritten shell), web/join.html +
+  web/join.js (new), web/url-params.js, web/name.js, web/app.js,
+  web/render.js, web/boardenv.js (pointer guard for the cluster),
+  web/style.css, web/gallery.js, setups/tic-tac-toe.json,
+  setups/build-splendor.mjs, setups/splendor.json (regenerated),
+  worker/web-assets.js (regenerated), web/engine.js (refreshed
+  copy, unchanged), test/clientshell.test.js +
+  test/clientshell-ttt.test.js (new), test/render.test.js,
+  test/gallery.test.js, test/url-params.test.js, test/e2e.js (the
+  stale "prestige counters carry no board placement" pin updated
+  to the new rects).
+- **Tests:** all 34 unit suites PASS on Node (render 219 pins incl.
+  the new counter-tile/legend/pill pins; gallery 79 incl. the
+  drift pin against the regenerated splendor.json; the two new
+  client suites pin the whole shell end to end — slim header, pill,
+  tiles on canvas, cluster Submit flow, chat bar, sheet tabs on a
+  GM Splendor table, and the legend + panel-actions home on an
+  open tic-tac-toe table); e2e PASS on Node AND under
+  `wrangler dev`.
+- **Deploy:** manifest regenerated (41 assets — join.html and
+  join.js are new), fresh esbuild bundle verified to carry
+  `turnPillText` / `board-actions` / `join.html` before upload,
+  script-only via deploy-bgs.py, migration old_tag v1, deployment
+  `da8cb3ee36d14b4fa2045267da1eef6d`, live 16 Dec 2026 ~20:25 AWST.
+- **Live verification:** protected tables t-4554bcee AND
+  t-ec4ac00e read back via bgs.py BYTE-IDENTICAL (state and
+  ledger, md5-matched) across the deploy; the parked live game
+  t-82b87b13 (Tyler vs Janelle) also reads byte-identical and its
+  page serves 200. A fresh live Splendor table (t-54ec64a4,
+  created, verified, deleted) carries both prestige counters at
+  the new tile rects, claimed both seats and took the turn marker
+  over the wire; the full submit flow is pinned against the same
+  worker code by the clientshell suite (the GM token pins
+  over-the-wire reads/acts to "Muse", as before). The served
+  /join.html returns 200 and the served /, /app.js, /render.js and
+  /style.css all carry the new markers. DOM rendering itself is
+  pinned by the jsdom suites — no live-browser check was run from
+  this VM. NOT pushed to GitHub — the next gitsync picks up:
+  web/index.html, web/join.html, web/join.js, web/url-params.js,
+  web/name.js, web/app.js, web/render.js, web/boardenv.js,
+  web/style.css, web/gallery.js, worker/web-assets.js,
+  setups/tic-tac-toe.json, setups/build-splendor.mjs,
+  setups/splendor.json, test/clientshell.test.js,
+  test/clientshell-ttt.test.js, test/render.test.js,
+  test/gallery.test.js, test/url-params.test.js, test/e2e.js,
+  DEPLOY.md (bgs-web: the web/ files + worker/web-assets.js;
+  bgs-server: the rest, per each repo's path convention).
+- **Redeployed 16 Dec 2026 ~20:57 AWST** (script-only update, same
+  API route): **the canvas sits flush** (Tyler, testing the canvas
+  evolution on his phone: "Just stretch the canvas all the way to
+  the edge, no padding, no round edging. On all 4 corners.").
+  CSS-only, in the table-page shell rules of web/style.css:
+  `.table-page main` padding is now 0, and `.table-page
+  .board-viewport` loses its frame border and its border-radius
+  (square corners on all four sides), with `.table-page
+  .board-surface` also squared (radius 0, no shadow) — the board
+  now meets the shell edge-to-edge between the slim header and the
+  chat bar. The floating zoom controls and action cluster keep
+  their small insets inside the canvas. No board proportions,
+  setups or behaviour changed; other pages keep the framed board
+  they always had. Files: web/style.css, worker/web-assets.js
+  (regenerated).
+- **Tests:** clientshell, clientshell-ttt, gallery and render
+  suites PASS; e2e PASS on Node.
+- **Deploy:** manifest regenerated (41 assets, unchanged count),
+  fresh esbuild bundle verified to carry the flush rules before
+  upload, script-only via deploy-bgs.py, migration old_tag v1,
+  deployment `41ce94b2ffa2489fb2dca3d46ce8383b`, live 16 Dec 2026
+  ~20:57 AWST.
+- **Live verification:** protected tables t-4554bcee AND
+  t-ec4ac00e read back via bgs.py BYTE-IDENTICAL (state and
+  ledger, md5-matched) across the deploy; the parked live game
+  t-82b87b13 also reads byte-identical and its page serves 200;
+  the served /style.css carries the flush rules. NOT pushed to
+  GitHub — the next gitsync adds web/style.css and
+  worker/web-assets.js to the pending set from the canvas
+  evolution entry above.

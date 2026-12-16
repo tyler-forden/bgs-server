@@ -1,4 +1,4 @@
-// Board Game Sandbox — draft/pending GHOST client tests.
+// Board Game Sandbox — the SUBMITTER's view of their own pending turn.
 //
 // Drives the real table page (test/clientharness.js) on a GM Splendor
 // table across two of Tyler's turns:
@@ -7,19 +7,22 @@
 //            submit, GM approves (the cards are now PUBLIC in the
 //            reserved zone; the take is pool stock, not a piece);
 //   turn 2 — move one reserved card out to its bought-cards zone and
-//            return the other to its deck, submit, and inspect the
-//            pending-turn ghost overlay in the real DOM.
+//            return the other to its deck, then inspect the board at
+//            three moments: mid-DRAFT, after SUBMIT (the turn pending),
+//            and after the GM REJECTS the pending turn.
 //
-// Tyler's report (15 Dec 2026): "the ghost for pieces moving out of
-// the drop zone — it adds new ghost instead of ghosting the moved
-// piece and putting that cross on it." The established design: a
-// piece a pending turn takes out of a zone renders AT ITS ORIGIN as
-// that same piece, ghosted, with the cross (the ghost-removed
-// marker) — exactly one element for the piece at the origin. The bug
-// drew the solid public piece AND an extra ghost element (for a
-// removal: the crossed ghost beside the still-solid gem in the same
-// zone; for a move: the gem stayed solid at its origin while a new
-// ghost appeared at the destination).
+// Tyler (16 Dec 2026): "Don't do piece ghosting for moves submitted by
+// self, just show final state as though the turn is approved." So the
+// submitter's own pending turn now FOLDS into the rendered state
+// (web/optimistic.js foldOwnPendingTurns): the moved card sits solid
+// in its new zone, exactly once; the returned card is simply gone; no
+// ghost or cross elements anywhere, and no ghost legend. The DRAFT
+// keeps its own rendering (solid at the destination — the draft fold
+// is a different code path and is pinned unchanged here). A REJECTION
+// drops the pending entry, the fold goes with it, and the board is
+// the public state again — both cards back, solid, in the reserved
+// zone. The GHOST overlay itself survives for the GM's view of a
+// submitted turn — that half is pinned by test/clientghostgm.test.js.
 //
 // Also pinned here: the Replay last turn button is disabled while a
 // local draft is active (replay never runs over a draft), and on a
@@ -131,6 +134,15 @@ try {
   const cardsZone = `p1-cards-${stAfter.pieces[cardAId].bonus.gem}`;
 
   // --- Turn 2: move one reserved card out, return the other to its deck. ----
+  // The wait is the approval landing CLIENT-side: with the fold, the
+  // reserved cards already render solid while the turn is still
+  // pending, so solidity alone no longer proves the client has the
+  // approval — the re-enabled Replay button does (it needs the
+  // completed entry, and the same sync clears the pending list).
+  await h.until(
+    () => h.document.querySelector('#replay-turn').disabled === false,
+    'the client takes the approval (Replay last turn enabled)'
+  );
   assert(h.document.querySelector('#replay-turn').disabled === false,
     'with a completed turn on the table, Replay last turn is enabled');
   h.click(pieceIn('p1-reserved', cardAId));
@@ -149,36 +161,60 @@ try {
   assert(actions2.some((a) => a.type === 'piece_removed' && a.payload.pieceId === cardBId),
     'turn 2 draft holds the reserved → deck return');
 
-  await submitAndWaitPending();
+  // --- Mid-draft: the draft's own rendering, unchanged by this work.
+  // The moved card is solid at its destination (the draft fold), the
+  // returned card is already off the board, and no ghost machinery is
+  // involved in a draft at all.
+  await h.settle(200);
+  const draftA = pieceEls(cardAId);
+  assert(draftA.length === 1 && !draftA[0].classList.contains('ghost') && pieceIn(cardsZone, cardAId) === draftA[0],
+    'mid-draft the moved card renders once, solid, at its destination');
+  assert(pieceEls(cardBId).length === 0,
+    'mid-draft the returned card renders nowhere (it is back in its deck in the draft)');
+  assert(h.document.querySelector('#ghost-legend').hidden === true,
+    'mid-draft the ghost legend stays hidden');
+
+  // --- Submitted: MY OWN pending turn folds in as though approved. --
+  const pending2 = await submitAndWaitPending();
   await h.until(
-    () => pieceEls(cardAId).some((el) => el.classList.contains('ghost')),
-    'the pending ghost overlay renders'
+    () => {
+      const el = pieceIn(cardsZone, cardAId);
+      return el && !el.classList.contains('ghost') ? el : null;
+    },
+    'the submitted turn renders folded — the moved card solid at its destination'
   );
   await h.settle(300);
+  const subA = pieceEls(cardAId);
+  assert(subA.length === 1,
+    `the moved card renders exactly once while my turn is pending, found ${subA.length}`);
+  assert(subA.length === 1 && !subA[0].classList.contains('ghost') && !subA[0].classList.contains('ghost-removed'),
+    'the pending moved card is a plain solid piece — no ghost, no cross');
+  assert(subA.length === 1 && pieceIn(cardsZone, cardAId) === subA[0],
+    'the pending moved card sits in its post-turn home');
+  assert(pieceEls(cardBId).length === 0,
+    'the pending returned card renders nowhere — as though the return already happened');
+  assert(h.findAll((n) => n.classList && n.classList.contains('ghost')).length === 0,
+    'no ghost elements anywhere on the board while my own turn is pending');
+  assert(h.document.querySelector('#ghost-legend').hidden === true,
+    'the ghost legend stays hidden for my own folded turn');
 
-  // The moved piece: crossed ghost of ITSELF at the origin, ghost
-  // preview at the destination, no solid copy anywhere.
-  const cardAEls = pieceEls(cardAId);
-  const cardAOrigin = pieceIn('p1-reserved', cardAId);
-  const cardADest = pieceIn(cardsZone, cardAId);
-  assert(cardAEls.length === 2,
-    `the moved card renders exactly twice (origin marker + destination ghost), found ${cardAEls.length}`);
-  assert(!!cardAOrigin && cardAOrigin.classList.contains('ghost') && cardAOrigin.classList.contains('ghost-removed'),
-    'at its origin the moved card is the crossed ghost — the piece itself, ghosted');
-  assert(!!cardADest && cardADest.classList.contains('ghost') && !cardADest.classList.contains('ghost-removed'),
-    'at its destination the moved card shows the translucent preview ghost');
-  assert(cardAEls.every((el) => el.classList.contains('ghost')),
-    'no solid copy of the moved card remains anywhere');
-
-  // The removed piece: exactly ONE element — itself, crossed, at its
-  // origin. (The bug added a second, extra ghost beside the solid.)
-  const cardBEls = pieceEls(cardBId);
-  assert(cardBEls.length === 1,
-    `the removed card renders exactly once, found ${cardBEls.length} elements`);
-  assert(cardBEls.length === 1 && cardBEls[0].classList.contains('ghost') && cardBEls[0].classList.contains('ghost-removed'),
-    'the removed card is its own crossed ghost at its origin');
-  assert(cardBEls.length === 1 && pieceIn('p1-reserved', cardBId) === cardBEls[0],
-    'the removed card\'s single rendering sits in the zone it was taken from');
+  // --- Rejected: the fold goes with the entry; public state returns.
+  await apiRaw(base, 'POST', `/api/tables/${tableId}/reject-turn`, {
+    actor: 'Muse', pendingId: pending2.id, text: 'not this time — pin the fallback',
+  });
+  await h.until(
+    () => {
+      const a = pieceIn('p1-reserved', cardAId);
+      const b = pieceIn('p1-reserved', cardBId);
+      return a && b && !a.classList.contains('ghost') && !b.classList.contains('ghost') ? true : null;
+    },
+    'after rejection both cards are back, solid, in the reserved zone'
+  );
+  await h.settle(200);
+  assert(pieceEls(cardAId).length === 1 && pieceEls(cardBId).length === 1,
+    'after rejection each card renders exactly once — nothing of the fold lingers');
+  assert(h.findAll((n) => n.classList && n.classList.contains('ghost')).length === 0,
+    'after rejection there are no ghost elements on the board');
 
   h.restore();
 } finally {

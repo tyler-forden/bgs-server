@@ -114,6 +114,7 @@ const {
   seatOfComponent, componentDisplayLabel, counterRowEl,
   isDieData, dieFaceLabel, dieFaceOf,
   scorecardEl, scorecardSum, scorecardSumText, scorecardCellNumber,
+  counterTileEl, seatSymbols, legendItems, turnPillText,
 } = await import('../web/render.js');
 
 // --- Image pieces ------------------------------------------------------------
@@ -181,24 +182,33 @@ const placedSupply = {
   kind: 'supply', id: 'gems', label: 'Gems', count: 4, remaining: 4,
   piece: { kind: 'gem', label: '◆', color: '#1a9e54' }, at: { x: 8, y: 3, w: 2, h: 3 },
 };
-const looseCounter = { kind: 'counter', id: 'score', label: 'Score', value: 0, at: { x: 0, y: 0, w: 2, h: 2 } };
+const placedCounter = { kind: 'counter', id: 'score', label: 'Score', value: 0, at: { x: 0, y: 0, w: 2, h: 2 } };
+const panelCounter = { kind: 'counter', id: 'panel-score', label: 'Panel score', value: 0 };
 assert(placedOnBoard(placedZone, canvasBoard) && placedOnBoard(placedSupply, canvasBoard),
   'components with an `at` are placed on the board');
-assert(!placedOnBoard(looseCounter, canvasBoard),
-  'a counter is never placed on the board, even if its data carries an `at`');
+assert(placedOnBoard(placedCounter, canvasBoard),
+  'a counter WITH a declared `at` is placed on the board (the canvas evolution — it renders as a tile)');
+assert(!placedOnBoard(panelCounter, canvasBoard),
+  'a counter with no `at` stays unplaced — it belongs to the panel/sheet, as counters always have');
 assert(!placedOnBoard({ kind: 'zone', id: 'loose', label: 'Loose' }, canvasBoard),
   'a component with no `at` stays unplaced (stacked rendering)');
 assert(!placedOnBoard({ ...placedZone, at: { x: 0, y: 0, w: 2, h: 2, board: 'other' } }, canvasBoard),
   'an `at` naming a different board does not place on this one');
 
 const emptyView = { piecesAt: () => [], ghostsAt: () => [], removedAt: () => [] };
-const boardEl = boardComponentEl(canvasBoard, [canvasBoard, placedZone, placedSupply, looseCounter], emptyView);
+const boardEl = boardComponentEl(canvasBoard, [canvasBoard, placedZone, placedSupply, placedCounter], emptyView);
 assert(boardEl.classList.contains('board-viewport'), 'a board renders as a viewport');
 const surface = findAll(boardEl, (n) => n.classList.contains('board-surface'))[0];
 assert(surface && surface.style.width === `${10 * BOARD_UNIT}px` && surface.style.height === `${6 * BOARD_UNIT}px`,
   'the surface is sized from the board\'s declared units');
 const slots = findAll(boardEl, (n) => n.classList.contains('board-slot'));
-assert(slots.length === 2, 'only the placed components get slots (the counter does not)');
+assert(slots.length === 3, 'the placed components get slots — zone, supply and the placed counter alike');
+const counterSlot = slots.find((s) => s.dataset.componentId === 'score');
+const counterTile = counterSlot && findAll(counterSlot, (n) => n.classList.contains('counter-tile'))[0];
+assert(!!counterTile && counterTile.dataset.counterId === 'score',
+  'a placed counter renders in its slot as a counter tile carrying the playback tick hooks');
+const tileValue = counterTile && findAll(counterTile, (n) => n.classList.contains('counter-value'))[0];
+assert(!!tileValue && String(tileValue.textContent) === '0', 'the counter tile shows the counter\'s value');
 const zoneSlot = slots.find((s) => s.dataset.componentId === 'vault');
 assert(zoneSlot && zoneSlot.style.left === '30%' && zoneSlot.style.top === '0%' &&
   zoneSlot.style.width === '40%' && zoneSlot.style.height === '50%',
@@ -1514,6 +1524,71 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
   assert(stackTrapZoneEl.classList.contains('zone-stack-vertical') && stackTrapEls.length === 2 &&
     parseFloat(stackTrapEls[1].style.top) > parseFloat(stackTrapEls[0].style.top),
     'a zone declaring stack: "vertical" stacks on the declaration alone — holds/contents are not re-checked');
+}
+
+// --- Canvas legend + turn pill -------------------------------------------------
+// The legend strip exists only where the setup declares seat symbols:
+// a supply declaring a seat whose piece label is a short glyph. The
+// tic-tac-toe shape (supplies declaring X and O, glyph pieces) earns
+// the strip; a word-labelled supply (a gem pool) declares no symbol.
+{
+  const tttSummary = {
+    setupName: 'Tic-Tac-Toe',
+    seats: [
+      { id: 'X', label: 'Crosses', username: 'Tyler' },
+      { id: 'O', label: 'Noughts', username: 'Janelle' },
+    ],
+    components: [
+      { kind: 'supply', id: 'x-supply', label: 'Crosses supply', seat: 'X', piece: { kind: 'cross', label: '✕' } },
+      { kind: 'supply', id: 'o-supply', label: 'Noughts supply', seat: 'O', piece: { kind: 'nought', label: '○' } },
+    ],
+    markers: { current_turn: 'Tyler' },
+    pending: [],
+  };
+  const symbols = seatSymbols(tttSummary.components);
+  assert(symbols.get('X') === '✕' && symbols.get('O') === '○',
+    'seatSymbols reads the glyph from the supply that declares the seat');
+  const items = legendItems(tttSummary);
+  assert(items.length === 2 && items[0].name === 'Tyler' && items[0].symbol === '✕' && items[0].isCurrent === true &&
+    items[1].name === 'Janelle' && items[1].isCurrent === false,
+    'legendItems names each seat\'s player, carries its symbol, and marks whose turn it is');
+  assert(turnPillText(tttSummary, 'Janelle') === '✕ Tyler to move',
+    'the turn pill names the player to move, with their symbol');
+  const wordy = {
+    ...tttSummary,
+    components: [
+      { kind: 'supply', id: 'gem-ruby', label: 'Ruby gems', seat: 'X', piece: { kind: 'gem', label: 'Ruby' } },
+    ],
+  };
+  assert(legendItems(wordy).length === 0,
+    'no declared glyphs, no legend strip — the strip never duplicates what frames and labels already say');
+  const phaseSummary = {
+    ...tttSummary,
+    markers: {},
+    awaiting: { declared: ['Tyler', 'Janelle'], submitted: [], remaining: ['Janelle'], locked: false },
+  };
+  assert(turnPillText(phaseSummary, 'Tyler') === '○ Janelle to move',
+    'in a simultaneous phase the pill names who the phase still waits on');
+  const lockedSummary = { ...phaseSummary, awaiting: { declared: ['Tyler', 'Janelle'], submitted: ['Tyler', 'Janelle'], remaining: [], locked: true } };
+  assert(turnPillText(lockedSummary, 'Tyler') === 'Waiting for the GM',
+    'a locked phase reads as waiting for the GM');
+  const quietSummary = { ...tttSummary, markers: {}, pending: [] };
+  assert(turnPillText(quietSummary, 'Tyler') === null,
+    'no turn information in the state, no pill');
+  const submittedSummary = {
+    ...tttSummary,
+    pending: [{ actor: 'Tyler', status: 'pending', open: false }],
+  };
+  assert(turnPillText(submittedSummary, 'Tyler') === 'Waiting for the GM',
+    'my submitted turn waiting on the GM outranks the marker that still names me');
+  const tile = counterTileEl(
+    { kind: 'counter', id: 'tp', label: 'P1 Prestige', seat: 'P1', value: 12 },
+    { seats: [{ id: 'P1', label: 'Player 1', username: 'Tyler' }] },
+    {}
+  );
+  const tileLabel = findAll(tile, (n) => n.classList.contains('counter-tile-label'))[0];
+  assert(tile.classList.contains('counter-tile') && tileLabel && tileLabel.textContent === 'Tyler Prestige',
+    'the counter tile takes the seat-name rule like the panel row does');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

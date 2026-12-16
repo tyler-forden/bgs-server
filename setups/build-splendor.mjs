@@ -220,7 +220,7 @@ THE TABLE — what everything is
 - A player's nobles: one nobles zone in the Gold pool's column, directly beneath the Gold pool. A noble tile a player wins lives there — noble tiles have no bonus colour, so they never sit in a bought-cards zone. Won nobles cascade downward in the zone, each tile's points showing at its top.
 - A player's reserved cards: one reserved-cards zone in its own column beside the Gold pool's column, set apart from the five bought columns by a wider gap with a divider standing in it, and spanning the full height of the band. It is the one zone on the table titled on the zone itself: "Reserved". At most 3 cards may sit there, stacked one below another at full size in points order — no overlap, each card wholly visible.
 - The shop: three tier decks (I, II, III), each with four face-up slots beside it, and a nobles row with three noble tiles face up. A noble's pips are the card BONUSES it requires (not tokens); a noble is worth 3 prestige.
-- Prestige: each player's prestige counter sits in the side panel — the one counter this game uses. The current_turn marker says whose turn it is.
+- Prestige: each player's prestige counter sits on the board as a tile in the strip beside the nobles row (P1's left, P2's right) — the one counter this game uses. The current_turn marker says whose turn it is.
 
 FLOW OF PLAY — one action per turn, then play passes:
 1. Take gems: EITHER take 3 tokens of different colours, each spawned from its bank supply into your pool of that colour, OR take 2 tokens of one colour into that colour's pool — the second only if at least 4 of that colour remain in the bank before taking.
@@ -249,9 +249,9 @@ GM TABLE PROCEDURES — after approving a turn, in order:
 // Board layout — PRESENTATION DATA ONLY. The setup declares one `board`
 // surface (19 × 30.25 board units) and an `at: { x, y, w, h }` for every
 // component that sits on it; the renderer draws those components in those
-// slots inside a zoomable viewport. The engine never reads the geometry,
-// no movement changes, and the prestige counters stay off the board
-// (side panel).
+// slots inside a zoomable viewport. The engine never reads the geometry
+// and no movement changes. The prestige counters are placed on the board
+// too, as tiles in the empty strip beside the nobles row (see AT).
 //
 // Player bands (Tyler's layout, approved in the gallery 16 Dec 2026 —
 // the gallery fixtures mirror this file exactly, pinned by the drift
@@ -351,6 +351,15 @@ const DIVIDER_AT = {
 const AT = {
   'noble-deck': { x: 0, y: 9.05, w: 2, h: 2.9 },
   nobles: { x: 2.15, y: 9.05, w: 6, h: 2.9 },
+  // The prestige counters sit ON the board as tiles in the one empty
+  // stretch of the approved layout — the strip right of the nobles
+  // row, level with it — one tile per player, P1 left, P2 right, each
+  // labelled with its player's name by the seat rule. (The player
+  // bands are packed exactly edge to edge in the approved layout, so
+  // a tile inside a band could only overlap a pool or a card zone;
+  // the scoreboard strip changes no approved placement.)
+  'p1-prestige': { x: 8.45, y: 9.2, w: 4.9, h: 2.6 },
+  'p2-prestige': { x: 13.55, y: 9.2, w: 4.9, h: 2.6 },
   'p1-frame': FRAME_AT[1], 'p2-frame': FRAME_AT[2],
   'p1-divider': DIVIDER_AT[1], 'p2-divider': DIVIDER_AT[2],
 };
@@ -549,9 +558,10 @@ function build() {
     add({ id: `p${p}-reserved`, kind: 'zone', label: `Player ${p} — reserved cards`, holds: 'card', stack: 'vertical', sort: RESERVED_SORT, seat: `P${p}`, title: 'Reserved' });
   }
 
-  // Counters — prestige only. Held gems are NOT counters in Splendor:
-  // they are the stock of the player's own pool supplies, spawned
-  // between the bank and the pools (see the brief).
+  // Counters — prestige only, placed on the board as tiles (see AT).
+  // Held gems are NOT counters in Splendor: they are the stock of the
+  // player's own pool supplies, spawned between the bank and the
+  // pools (see the brief).
   for (const p of [1, 2]) {
     add({ id: `p${p}-prestige`, kind: 'counter', label: `P${p} Prestige`, value: 0, min: 0, seat: `P${p}` });
   }
@@ -574,7 +584,7 @@ function build() {
         'Card data: seal256/splendor assets/cards.csv (github.com/seal256/splendor), cross-validated as an identical multiset against andrzejchmura/splendor src/cards.json — 90 cards (40/30/20). Nobles: the NOBLES list in seal256/splendor pysplendor/splendor.py (10 nobles, 3 prestige each).',
       generatedBy: 'setups/build-splendor.mjs — regenerate with: node setups/build-splendor.mjs',
       notes:
-        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. All four decks — the three tier decks and the noble deck — declare `shuffle: true`: the engine re-randomises each stack every time a table is created, so each new game deals different cards and draws a different three nobles from the ten. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the prestige counters deliberately carry no placement (side panel). Held gems are the stock of the player\'s own on-board per-colour pool SUPPLIES (count 0 at setup), not counters and not loose pieces: a take or payment is one spawn between the bank supply and the pool of the matching colour. Layout (16 Dec 2026): each player\'s band is seven columns inside a frame that outlines the whole band — five colour columns (that colour\'s pool, 2 units tall, above its bought-cards zone), the Gold column (the Gold pool above the player\'s nobles zone, where won nobles live) and the reserved column spanning the band\'s full height, set apart from the bought columns by a wider gap with a thin divider frame in it; every band component sits 0.2 units inside its frame. Display declarations, all generic: every gem pool (bank supplies included) declares its gem\'s `color` on the component itself and renders shaded/outlined in it (declared only — nothing is inferred from prototypes or contents), and the bought-cards zones declare their colour the same way, so an empty card zone is shaded in the colour of card that belongs there (the reserved and nobles zones declare no colour — reserved holds any colour, and the nobles zone reads by its place and its tiles); every gem supply declares a friendly `displayName` (\'Diamonds\', \'Rubies\', \'Gold\'…) — the name the pool displays as, its stock shown as a bold count beside the gem or \'Empty\' — while the underlying labels stay the components\' names for ids, action text and the GM; the bought-cards zones declare `fan: \'vertical\'` (cards cascade downward) and a display-only sort (bonus colour — a no-op inside one colour\'s column — then points, then tier); the nobles zones declare the same fan with their own sort (points, then label), so won nobles cascade downward, each tile\'s score showing on its top strip; the reserved zones declare `stack: \'vertical\'` — their cards sit one below another at full size, no overlap, each wholly visible — with their own sort (points, then tier, then bonus colour); every zone declares `title: false` (no header titles) except the reserved zones, which declare `title: \'Reserved\'` — that text shown on the zone itself. Each player\'s pools, zones, prestige counter and band frame declare `seat` (the seat they belong to): once the seat is claimed, labels and action texts show the player\'s name in place of the seat\'s, and the frame carries that name as its title on its top border.',
+        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. All four decks — the three tier decks and the noble deck — declare `shuffle: true`: the engine re-randomises each stack every time a table is created, so each new game deals different cards and draws a different three nobles from the ten. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the prestige counters are placed on the board as tiles in the empty strip right of the nobles row (P1 left, P2 right) — the bands themselves are packed exactly as approved, so the tiles take the one stretch of canvas the approved layout leaves empty, and no approved placement moves. Held gems are the stock of the player\'s own on-board per-colour pool SUPPLIES (count 0 at setup), not counters and not loose pieces: a take or payment is one spawn between the bank supply and the pool of the matching colour. Layout (16 Dec 2026): each player\'s band is seven columns inside a frame that outlines the whole band — five colour columns (that colour\'s pool, 2 units tall, above its bought-cards zone), the Gold column (the Gold pool above the player\'s nobles zone, where won nobles live) and the reserved column spanning the band\'s full height, set apart from the bought columns by a wider gap with a thin divider frame in it; every band component sits 0.2 units inside its frame. Display declarations, all generic: every gem pool (bank supplies included) declares its gem\'s `color` on the component itself and renders shaded/outlined in it (declared only — nothing is inferred from prototypes or contents), and the bought-cards zones declare their colour the same way, so an empty card zone is shaded in the colour of card that belongs there (the reserved and nobles zones declare no colour — reserved holds any colour, and the nobles zone reads by its place and its tiles); every gem supply declares a friendly `displayName` (\'Diamonds\', \'Rubies\', \'Gold\'…) — the name the pool displays as, its stock shown as a bold count beside the gem or \'Empty\' — while the underlying labels stay the components\' names for ids, action text and the GM; the bought-cards zones declare `fan: \'vertical\'` (cards cascade downward) and a display-only sort (bonus colour — a no-op inside one colour\'s column — then points, then tier); the nobles zones declare the same fan with their own sort (points, then label), so won nobles cascade downward, each tile\'s score showing on its top strip; the reserved zones declare `stack: \'vertical\'` — their cards sit one below another at full size, no overlap, each wholly visible — with their own sort (points, then tier, then bonus colour); every zone declares `title: false` (no header titles) except the reserved zones, which declare `title: \'Reserved\'` — that text shown on the zone itself. Each player\'s pools, zones, prestige counter and band frame declare `seat` (the seat they belong to): once the seat is claimed, labels and action texts show the player\'s name in place of the seat\'s, and the frame carries that name as its title on its top border.',
     },
     brief: BRIEF,
     seats: [
