@@ -40,32 +40,38 @@ try {
   await ev('Matt', 'seat_claimed', { seat: 'P2', username: 'Matt' });
   await ev('Muse', 'marker_set', { key: 'current_turn', value: 'Tyler' });
 
-  // Pick a Tier I card on the table and grant Tyler its exact cost.
+  // Pick a Tier I card on the table and grant Tyler its exact cost —
+  // pool to pool: spawns out of the bank supplies into Tyler's pools.
   const st0 = await stateAs('Tyler');
   const card = Object.values(st0.pieces).find(
     (p) => p.location && /^tier-1-slot-/.test(p.location.component) && Array.isArray(p.cost)
   );
   assert(!!card, 'a Tier I card is on the table');
   const slotId = card.location.component;
+  const cardsZone = `p1-cards-${card.bonus.gem}`;
   for (const part of card.cost) {
     for (let i = 0; i < part.count; i++) {
-      await ev('Muse', 'piece_spawned', { fromSupply: `gem-${part.gem}`, to: { component: 'p1-gems' } });
+      await ev('Muse', 'piece_spawned', { fromSupply: `gem-${part.gem}`, to: { component: `p1-gems-${part.gem}` } });
     }
   }
   const st1 = await stateAs('Tyler');
-  const poolGems = Object.values(st1.pieces).filter(
-    (p) => p.location && p.location.component === 'p1-gems'
-  );
-  assert(poolGems.length === card.cost.reduce((n, c) => n + c.count, 0),
-    'the GM granted Tyler the card\'s exact cost in gems');
+  const comps1 = Object.fromEntries(st1.components.map((c) => [c.id, c]));
+  const granted = card.cost.reduce((n, part) => n + (comps1[`p1-gems-${part.gem}`].remaining || 0), 0);
+  assert(granted === card.cost.reduce((n, c) => n + c.count, 0),
+    'the GM granted Tyler the card\'s exact cost in his pools');
 
-  // Tyler buys the card (one submitted turn), the GM approves it,
-  // refills the slot and passes play — one full turn cycle.
+  // Tyler buys the card (one submitted turn): the payment spawns the
+  // tokens back out of his pools into the bank, then the card moves.
+  // The GM approves it, refills the slot and passes play — one full
+  // turn cycle.
   const buy = await apiRaw(base, 'POST', `/api/tables/${tableId}/submit-turn`, {
     actor: 'Tyler',
     actions: [
-      ...poolGems.map((g) => ({ type: 'piece_removed', payload: { pieceId: g.id } })),
-      { type: 'piece_moved', payload: { pieceId: card.id, to: { component: 'p1-cards' } } },
+      ...card.cost.flatMap((part) => Array.from({ length: part.count }, () => ({
+        type: 'piece_spawned',
+        payload: { fromSupply: `p1-gems-${part.gem}`, to: { component: `gem-${part.gem}` } },
+      }))),
+      { type: 'piece_moved', payload: { pieceId: card.id, to: { component: cardsZone } } },
     ],
   });
   await apiRaw(base, 'POST', `/api/tables/${tableId}/approve-turn`, { actor: 'Muse', pendingId: buy.pendingId });
@@ -100,7 +106,7 @@ try {
   const replayBtn = h.document.querySelector('#replay-turn');
   assert(replayBtn.disabled === false, 'Replay last turn is enabled for any viewer');
 
-  const sig = () => `${!!pieceIn('p1-cards', card.id)}:${!!pieceIn(slotId, refill.id)}`;
+  const sig = () => `${!!pieceIn(cardsZone, card.id)}:${!!pieceIn(slotId, refill.id)}`;
   const watch = async () => {
     const seq = [];
     const sample = () => {

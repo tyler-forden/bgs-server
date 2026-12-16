@@ -126,8 +126,10 @@ assert(componentsPanel.hidden === false && tttPanel.hidden === true && splendorP
 
 // --- Components tab --------------------------------------------------------------
 const componentSections = findAll(componentsPanel, hasClass('gallery-item'));
-assert(componentSections.length === 36,
-  `the Components tab holds all 36 generic sections (found ${componentSections.length})`);
+assert(componentSections.length === 45,
+  `the Components tab holds all 45 sections — the 36 catalogue sections plus the nine storybook kind groups (found ${componentSections.length})`);
+const sectionByHeading = (text) =>
+  componentSections.find((s) => findAll(s, (n) => n.tagName === 'H3').some((h) => h.textContent === text));
 
 // --- Scorecard: the fixture ------------------------------------------------------
 {
@@ -135,7 +137,7 @@ assert(componentSections.length === 36,
   // take the seat-name rule, the Total is the display-time sum, and
   // edits are LOCAL — typing in a cell updates the fixture and the
   // Total re-sums in place (the section note says so, honestly).
-  const cardSection = componentSections.find((s) => findAll(s, hasClass('scorecard')).length);
+  const cardSection = sectionByHeading('Scorecard');
   assert(!!cardSection, 'the Components tab has a Scorecard section built by the real scorecard builder');
   const headers = findAll(cardSection, hasClass('scorecard-seat')).map((n) => n.textContent);
   assert(headers.join('|') === 'Tyler|Player 2',
@@ -161,10 +163,10 @@ assert(componentSections.length === 36,
   // Roll button is wired to the engine's own roll operation, so the
   // gallery's cup genuinely rolls. One keeper already sits in the held
   // zone, which declares roll: false — no Roll control there at all.
-  const rollBtns = findAll(componentsPanel, hasClass('roll-dice-btn')).filter((b) => !b.hidden);
+  const diceSection = sectionByHeading('Dice — the cup');
+  const rollBtns = findAll(diceSection, hasClass('roll-dice-btn')).filter((b) => !b.hidden);
   assert(rollBtns.length === 1 && rollBtns[0].textContent === 'Roll 4 dice',
     'the dice cup shows one live Roll control naming its four dice (the empty tray\'s control is hidden, the held zone offers none)');
-  const diceSection = componentSections.find((s) => findAll(s, hasClass('roll-dice-btn')).length);
   const wrapByTitle = (title) =>
     findAll(diceSection, hasClass('zone-wrap')).find((w) =>
       findAll(w, hasClass('component-title')).some((t) => t.textContent.includes(title))) || null;
@@ -196,6 +198,48 @@ const tintedSomewhere = findAll(galleryRoot,
 assert(tintedSomewhere.length > 0,
   'a colour-declaring card renders with its light tint (the --card-tint wash) somewhere in the gallery');
 
+// --- Gallery fidelity: the view matches the live table's view ------------
+{
+  // (a) A piece a pending turn removes renders EXACTLY ONCE — as the
+  // crossed ghost at its origin — never solid as well. app.js's
+  // viewPiecesAt hides the solid copy wherever a removed marker sits;
+  // the gallery's makeView now mirrors it (it used to draw both).
+  const removalSection = sectionByHeading('Ghost piece — a piece being taken away');
+  const p2Els = findAll(removalSection, (n) => n.dataset && n.dataset.pieceId === 'p2');
+  assert(p2Els.length === 1 && p2Els[0].classList.contains('ghost-removed'),
+    'the removal story draws the taken-away piece once, as its crossed ghost — no solid copy beside it');
+  // (b) The storybook playgrounds are live: the Supply playground's
+  // stock dropdown re-renders its featured row.
+  const supplyGroup = sectionByHeading('Stories — Supply');
+  const stockSel = findAll(supplyGroup, (n) => n.tagName === 'SELECT' && n.dataset.control === 'stock')[0];
+  assert(!!stockSel, 'the Supply storybook group carries a controls panel with a stock dropdown');
+  const stage = findAll(supplyGroup, hasClass('playground-stage'))[0];
+  const countText = () => {
+    const c = findAll(stage, hasClass('supply-count'))[0];
+    return c ? c.textContent : '';
+  };
+  assert(countText() === '3x', 'the Supply playground starts at its first control values (stock 3x)');
+  stockSel.value = '0';
+  for (const fn of stockSel.listeners.change || []) fn({ target: stockSel });
+  assert(countText() === 'Empty', 'changing the stock dropdown re-renders the playground instance live (now Empty)');
+  // (c) Every storybook kind group exists.
+  const groups = ['Supply', 'Zone', 'Grid (board)', 'Board (canvas)', 'Counter', 'Readout', 'Scorecard', 'Frame', 'Dice']
+    .map((k) => `Stories — ${k}`);
+  assert(groups.every((g) => !!sectionByHeading(g)),
+    'the Components tab carries one storybook group per component kind (supply, zone, grid, board, counter, readout, scorecard, frame, dice)');
+  // (d) The stack display shows in the Zone group like the other
+  // display options: a named story rendering through the stack
+  // branch, and a stack dropdown in the Zone playground.
+  const zoneGroup = sectionByHeading('Stories — Zone');
+  const stackStory = findAll(zoneGroup, hasClass('story-name'))
+    .some((h) => h.textContent.includes('stack: "vertical"'));
+  assert(stackStory && findAll(zoneGroup, hasClass('zone-stack-vertical')).length >= 1,
+    'the Zone storybook group carries the stack story — three cards at full size, no overlap, through the stack branch');
+  const stackSel = findAll(zoneGroup, (n) => n.tagName === 'SELECT' && n.dataset.control === 'stack')[0];
+  assert(!!stackSel && [...stackSel.children].some((o) => o.value === 'vertical'),
+    'the Zone playground offers the stack display in its dropdowns, like the fans');
+}
+
 // --- Tic-tac-toe tab ---------------------------------------------------------------
 const tttSections = findAll(tttPanel, hasClass('gallery-item'));
 assert(tttSections.length === 3, 'the Tic-tac-toe tab shows three states (fresh, mid-game, finished)');
@@ -210,9 +254,20 @@ assert(gridPieces(tttSections[2]) === 6, 'the finished tic-tac-toe state has six
 
 // --- Splendor tab ---------------------------------------------------------------------
 const spSections = findAll(splendorPanel, hasClass('gallery-item'));
-assert(spSections.length === 3, 'the Splendor tab shows three states (fresh deal, mid-game, late game)');
-assert(findAll(splendorPanel, hasClass('board-viewport')).length === 3,
+assert(spSections.length === 4, 'the Splendor tab shows four states (fresh deal, mid-game, late game, end game)');
+assert(findAll(splendorPanel, hasClass('board-viewport')).length === 4,
   'each Splendor state renders a full board through the real board builder');
+{
+  // Regression: the four Splendor stories render the SAME fixture
+  // board, but the board environment keys its live viewport by board
+  // id — under the bare fixture id the stories (and Ninety-nine's,
+  // which shares it) overwrote each other's live entry and the
+  // Splendor canvases sat dead. Each rendered board must carry its
+  // own instance id.
+  const spIds = findAll(splendorPanel, hasClass('board-viewport')).map((vp) => vp.dataset.boardId);
+  assert(spIds.length === 4 && new Set(spIds).size === 4 && spIds.every((id) => id.startsWith('table-board~')),
+    `each Splendor board carries its own instance id (found ${spIds.join(', ')})`);
+}
 
 // Anti-drift: every component placement in a real config must appear,
 // with identical geometry, among the slots the gallery's boards render.
@@ -244,27 +299,165 @@ function placementDrift(panel, configFile) {
   }
   return null;
 }
+// The Splendor fixtures mirror setups/splendor.json in full again —
+// the player areas included. (Through 16 Dec 2026 the fixtures carried
+// the DRAFT player area Tyler was reviewing — shorter pools, frames
+// inset with a clean margin, frame titles, the gold column with the
+// nobles zone beneath the gold pool, and the reserved column spanning
+// the band's full height, its cards stacked with no overlap — while
+// the setup still dealt the previous layout; once he approved the
+// draft it was saved into the config, and the pins became setup pins
+// again.) The anti-drift check below covers EVERY placement — bands,
+// shop and bank alike — and the per-story pins keep the frame titles
+// and the frame-margin invariant the draft was judged by.
 const spDrift = placementDrift(splendorPanel, 'splendor.json');
 assert(spDrift === null,
   `the gallery's Splendor placements match setups/splendor.json exactly${spDrift ? ` (drift: ${spDrift})` : ''}`);
+{
+  const slotOf = (section, id) => findAll(section, hasClass('board-slot'))
+    .find((s) => s.dataset.componentId === id);
+  const pctOf = (slot, prop) => parseFloat(slot.style[prop]);
+  const SP_BOARD = { w: 19, h: 30.25 };
+  for (const [i, sec] of spSections.entries()) {
+    const titles = findAll(sec, hasClass('board-frame-title')).map((t) => t.textContent).sort();
+    assert(titles.join('|') === 'Janelle|Tyler',
+      `Splendor story ${i + 1}: each player frame carries its player's name as its title (found ${titles.join('|')})`);
+    // No band component touches its frame: every p1-*/p2-* slot sits
+    // at least 0.15 units inside the frame rect on every side.
+    for (const p of [1, 2]) {
+      const frame = slotOf(sec, `p${p}-frame`);
+      const fx = (pctOf(frame, 'left') / 100) * SP_BOARD.w;
+      const fy = (pctOf(frame, 'top') / 100) * SP_BOARD.h;
+      const fw = (pctOf(frame, 'width') / 100) * SP_BOARD.w;
+      const fh = (pctOf(frame, 'height') / 100) * SP_BOARD.h;
+      const inside = findAll(sec, hasClass('board-slot'))
+        .filter((s) => s.dataset.componentId.startsWith(`p${p}-`) &&
+          s.dataset.componentId !== `p${p}-frame`)
+        .every((s) => {
+          const x = (pctOf(s, 'left') / 100) * SP_BOARD.w;
+          const y = (pctOf(s, 'top') / 100) * SP_BOARD.h;
+          const w = (pctOf(s, 'width') / 100) * SP_BOARD.w;
+          const h = (pctOf(s, 'height') / 100) * SP_BOARD.h;
+          return x - fx >= 0.15 && y - fy >= 0.15 &&
+            (fx + fw) - (x + w) >= 0.15 && (fy + fh) - (y + h) >= 0.15;
+        });
+      assert(inside, `Splendor story ${i + 1}: every Player ${p} band component sits inside its frame with a clean margin — nothing touches the border`);
+    }
+  }
+  const spCounters = findAll(spSections[0], hasClass('counter-row'))
+    .map((r) => (r.children[0] ? r.children[0].textContent : ''));
+  assert(spCounters.join('|') === 'Tyler Prestige|Janelle Prestige',
+    'the Splendor prestige counters take the seat-name rule, as on a real table (the fixtures declare their seats, like the config)');
+}
 const freshPieces = findAll(spSections[0], hasClass('piece'));
 assert(freshPieces.length >= 15,
   `the fresh-deal state deals pieces onto the board (found ${freshPieces.length} pieces incl. supply templates)`);
 
-// Zone sort order, visible: the late-game bought rows were inserted in
-// purchase order (a scramble of colours) and render grouped by bonus
-// colour — emerald, sapphire, ruby, diamond, onyx — points ascending
-// within a colour, the noble tile last (it carries no bonus).
+// Per-colour columns, visible: the late-game bought cards were inserted
+// in purchase order (a scramble) and each renders in its own colour's
+// column, in the zone's declared sort order (points ascending within
+// the colour). The columns fan vertically: cards cascade downward.
 {
   const slotPieces = (section, id) => {
     const slot = findAll(section, hasClass('board-slot'))
       .find((s) => s.dataset.componentId === id);
     return slot ? findAll(slot, hasClass('piece')).map((el) => el.title) : [];
   };
-  assert(slotPieces(spSections[2], 'p1-cards').join(',') === 'lb6,lb1,lb5,lb0,lb2,lb3,lb4,lb7',
-    'the late-game Player 1 bought row renders grouped by bonus colour (declared sort), noble last');
-  assert(slotPieces(spSections[2], 'p2-cards').join(',') === 'lu2,lu5,lu1,lu3,lu4,lu0,lu6',
-    'the late-game Player 2 bought row renders grouped by bonus colour (declared sort), noble last');
+  assert(slotPieces(spSections[2], 'p1-cards-emerald').join(',') === 'lb6,lb1',
+    'the late-game emerald column holds Player 1\'s two emerald cards, points ascending (declared sort)');
+  assert(slotPieces(spSections[2], 'p1-cards-sapphire').join(',') === 'lb5,lb0',
+    'the late-game sapphire column holds Player 1\'s two sapphire cards, points ascending');
+  assert(slotPieces(spSections[2], 'p2-cards-diamond').join(',') === 'lu4',
+    'the late-game diamond column holds Player 2\'s one diamond card');
+  const emSlot = findAll(spSections[2], hasClass('board-slot'))
+    .find((s) => s.dataset.componentId === 'p1-cards-emerald');
+  const emZone = emSlot && findAll(emSlot, hasClass('zone'))[0];
+  const emCards = emSlot ? findAll(emSlot, hasClass('piece')) : [];
+  assert(!!emZone && emZone.classList.contains('zone-fan-vertical') &&
+    emCards.length === 2 && parseFloat(emCards[1].style.top) > parseFloat(emCards[0].style.top),
+    'the bought-cards column renders as a vertical fan: cards cascade downward, the later card lower');
+  const tintedPools = findAll(spSections[0], hasClass('pool-tinted'));
+  assert(tintedPools.length >= 12,
+    `the fresh deal's pools all carry their colour tint — bank supplies and player pools alike (found ${tintedPools.length})`);
+  const boughtZoneColors = {
+    diamond: '#7d94a8', sapphire: '#2569c4', emerald: '#1a9e54',
+    ruby: '#cf2e35', onyx: '#2b2b30',
+  };
+  assert(Object.entries(boughtZoneColors).every(([gem, color]) =>
+    ['p1', 'p2'].every((player) => {
+      const slot = findAll(spSections[0], hasClass('board-slot'))
+        .find((s) => s.dataset.componentId === `${player}-cards-${gem}`);
+      const zone = slot && findAll(slot, hasClass('zone'))[0];
+      return !!zone && zone.classList.contains('pool-tinted') &&
+        zone.style.getPropertyValue('--pool-color') === color;
+    })),
+    'the fresh deal\'s empty bought-card zones are shaded and outlined in the colour of card that belongs there');
+  assert(findAll(spSections[0], hasClass('component-title')).every((t) => t.textContent === ''),
+    'no zone on the Splendor board renders a header title (every zone suppresses it)');
+  const frameSlots = findAll(spSections[0], hasClass('board-slot-frame'));
+  assert(frameSlots.length === 4 && frameSlots.every((s) => findAll(s, hasClass('board-frame')).length === 1) &&
+    frameSlots.map((s) => s.dataset.componentId).sort().join(',') === 'p1-divider,p1-frame,p2-divider,p2-frame',
+    'both player bands carry their outline frame and reserved divider frame, as pointer-transparent frame slots');
+  const inlabels = findAll(spSections[0], hasClass('zone-inlabel'));
+  assert(inlabels.length === 2 && inlabels.every((t) => t.textContent === 'Reserved'),
+    'the two reserved zones carry their "Reserved" title ON the zone itself');
+
+  // The end-game story: the deliberately over-full board. Player 1's
+  // emerald column holds eight cards — the cascade at its tightest
+  // step — the reserved zones are occupied, and the prestige counters
+  // read high.
+  const endEm = slotPieces(spSections[3], 'p1-cards-emerald');
+  assert(endEm.length === 8,
+    `the end-game emerald column is packed: eight bought cards (found ${endEm.length})`);
+  const endEmSlot = findAll(spSections[3], hasClass('board-slot'))
+    .find((s) => s.dataset.componentId === 'p1-cards-emerald');
+  const endEmCards = endEmSlot ? findAll(endEmSlot, hasClass('piece')) : [];
+  const endStep = endEmCards.length > 1
+    ? parseFloat(endEmCards[1].style.top) - parseFloat(endEmCards[0].style.top) : 0;
+  assert(endEmCards.length === 8 && endStep > 0 && endStep < 40,
+    `at eight cards the fan's cascade step has shrunk below the full 40px step (found ${endStep}px)`);
+  assert(slotPieces(spSections[3], 'p1-reserved').length === 3 &&
+    slotPieces(spSections[3], 'p2-reserved').length === 2,
+    'the end-game reserved zones are occupied (three cards and two)');
+  const endResSlot = findAll(spSections[3], hasClass('board-slot'))
+    .find((s) => s.dataset.componentId === 'p1-reserved');
+  const endResCards = endResSlot ? findAll(endResSlot, hasClass('piece')) : [];
+  const endResZone = endResSlot && findAll(endResSlot, hasClass('zone'))[0];
+  assert(!!endResSlot && findAll(endResSlot, hasClass('zone-stack-vertical')).length === 1 &&
+    endResCards.length === 3 &&
+    endResCards.every((el) => el.style.left === endResCards[0].style.left) &&
+    parseFloat(endResCards[1].style.top) - parseFloat(endResCards[0].style.top) === 122 &&
+    parseFloat(endResCards[2].style.top) - parseFloat(endResCards[1].style.top) === 122 &&
+    parseFloat(endResCards[2].style.top) + 116 <= parseFloat(endResZone.style.height),
+    'the end-game reserved cards stack vertically in their column — one below another at the full-card step in points order, no overlap, the third card wholly inside the zone');
+  // Won nobles rest in the per-player nobles zones, not in a
+  // bought-cards column: the mid-game noble, both late-game nobles
+  // and both end-game nobles sit there, rendered by the vertical
+  // fan.
+  assert(slotPieces(spSections[1], 'p2-nobles').join(',') === 'mu2',
+    'the mid-game won noble rests in Player 2\'s nobles zone');
+  assert(slotPieces(spSections[2], 'p1-nobles').join(',') === 'lb7' &&
+    slotPieces(spSections[2], 'p2-nobles').join(',') === 'lu6',
+    'the late-game won nobles rest in their owners\' nobles zones');
+  assert(slotPieces(spSections[3], 'p1-nobles').join(',') === 'ebN,ebN2' &&
+    slotPieces(spSections[3], 'p2-nobles').join(',') === 'euN',
+    'the end-game won nobles rest in their owners\' nobles zones, not in a bought-cards column');
+  assert(slotPieces(spSections[3], 'p1-cards-diamond').length === 3,
+    'the end-game diamond column holds only its three bought cards now (the noble moved out)');
+  const endNobSlot = findAll(spSections[3], hasClass('board-slot'))
+    .find((s) => s.dataset.componentId === 'p1-nobles');
+  const endNobPieces = endNobSlot ? findAll(endNobSlot, hasClass('piece')) : [];
+  assert(!!endNobSlot && findAll(endNobSlot, hasClass('zone-fan-vertical')).length === 1 &&
+    endNobPieces.length === 2 &&
+    parseFloat(endNobPieces[1].style.top) > parseFloat(endNobPieces[0].style.top) &&
+    endNobPieces.every((el) => el.style.left === endNobPieces[0].style.left),
+    'the nobles zone renders through the vertical fan — Player 1\'s two won nobles overlap downward beneath the gold pool, one over the other');
+  assert(slotPieces(spSections[0], 'p1-nobles').length === 0 &&
+    slotPieces(spSections[0], 'p2-nobles').length === 0,
+    'the fresh deal\'s nobles zones are present and empty');
+  const endCounters = findAll(spSections[3], hasClass('counter-value')).map((el) => el.textContent);
+  assert(endCounters.join(',') === '25,23',
+    `the end-game prestige counters read high (found ${endCounters.join(',')})`);
 }
 
 // --- Ninety-nine tab ----------------------------------------------------------------------
@@ -272,9 +465,30 @@ const nnSections = findAll(nnPanel, hasClass('gallery-item'));
 assert(nnSections.length === 4, 'the Ninety-nine tab shows four sections (fresh deal, mid-game, and the private hand from both sides)');
 assert(findAll(nnPanel, hasClass('board-viewport')).length === 2,
   'each Ninety-nine state renders a full board through the real board builder');
+{
+  const nnIds = findAll(nnPanel, hasClass('board-viewport')).map((vp) => vp.dataset.boardId);
+  const spIds = findAll(splendorPanel, hasClass('board-viewport')).map((vp) => vp.dataset.boardId);
+  assert(new Set(nnIds).size === 2 && nnIds.every((id) => !spIds.includes(id)),
+    `the Ninety-nine boards carry instance ids distinct from the Splendor boards' (found ${nnIds.join(', ')})`);
+}
 const nnDrift = placementDrift(nnPanel, 'ninety-nine.json');
 assert(nnDrift === null,
   `the gallery's Ninety-nine placements match setups/ninety-nine.json exactly${nnDrift ? ` (drift: ${nnDrift})` : ''}`);
+{
+  // The gallery's view now carries seats and markers, as a live
+  // table's state read does: the readout tiles show their markers'
+  // values instead of permanent dashes, and the seat-owned score
+  // counters show their players' names.
+  const readoutTexts = (sec) => findAll(sec, hasClass('readout-value')).map((n) => n.textContent);
+  assert(readoutTexts(nnSections[0]).join('|') === '—|—',
+    'the fresh Ninety-nine deal honestly shows dashes — no trump and no lead marker set yet');
+  assert(readoutTexts(nnSections[1]).join('|') === 'Hearts|Janelle',
+    'the mid-game readouts show their markers: trump Hearts, and the lead as the claiming player\'s name (Player 2 led)');
+  const nnCounters = findAll(nnSections[0], hasClass('counter-row'))
+    .map((r) => (r.children[0] ? r.children[0].textContent : ''));
+  assert(nnCounters.join('|') === 'Tyler Score|Janelle Score|Sam Score',
+    'the Ninety-nine score counters take the seat-name rule, as on a real table');
+}
 {
   const freshCards = findAll(nnSections[0], hasClass('playing-card'));
   assert(freshCards.length === 36,
@@ -282,9 +496,9 @@ assert(nnDrift === null,
   const trickCards = findAll(nnSections[1], hasClass('playing-card'));
   const midTrick = findAll(nnSections[1], hasClass('board-slot'))
     .filter((s) => s.dataset.componentId === 'trick');
-  assert(trickCards.length === 36 && midTrick.length === 1 &&
+  assert(trickCards.length === 30 && midTrick.length === 1 &&
     findAll(midTrick[0], hasClass('playing-card')).length === 2,
-    'the mid-game state holds all 36 cards with a two-card trick in the centre');
+    'the mid-game state holds 30 cards on the table (the two collected tricks are back in the deck) with a two-card trick in the centre');
   // Zone sort order, visible: Player 1's mid-game hand was inserted
   // scrambled (9♠ A♥ 8♥ J♠ Q♣ 6♠) and renders grouped by suit —
   // clubs, hearts, spades, diamonds — ascending rank within a suit.

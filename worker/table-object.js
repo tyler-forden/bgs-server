@@ -196,11 +196,11 @@ export class TableObject {
     try {
       const s = stampFromSummary(summarize(this.runtime), this.runtime.pendingVersion);
       await this.env.DB.prepare(
-        'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, open_entry, pending_count, pending_version, event_count, last_activity_at, updated_at) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+        'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, awaiting, open_entry, pending_count, pending_version, event_count, last_activity_at, updated_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
           'ON CONFLICT(table_id) DO UPDATE SET setup_id = excluded.setup_id, setup_name = excluded.setup_name, ' +
           'gm_mode = excluded.gm_mode, gm_username = excluded.gm_username, players = excluded.players, ' +
-          'player_count = excluded.player_count, current_turn = excluded.current_turn, open_entry = excluded.open_entry, ' +
+          'player_count = excluded.player_count, current_turn = excluded.current_turn, awaiting = excluded.awaiting, open_entry = excluded.open_entry, ' +
           'pending_count = excluded.pending_count, pending_version = excluded.pending_version, event_count = excluded.event_count, ' +
           'last_activity_at = excluded.last_activity_at, updated_at = excluded.updated_at'
       )
@@ -213,6 +213,7 @@ export class TableObject {
           JSON.stringify(s.players),
           s.playerCount,
           s.currentTurn,
+          s.awaiting ? JSON.stringify(s.awaiting) : null,
           s.openEntry ? JSON.stringify(s.openEntry) : null,
           s.pendingCount,
           s.pendingVersion,
@@ -465,6 +466,7 @@ export class TableObject {
       return json(200, {
         verdict: result.verdict,
         pendingId: result.pendingId,
+        verdicts: result.verdicts,
         approvedEntrySeq: result.approvedEntrySeq,
         rejectedPendingId: result.rejectedPendingId,
         closedEntrySeq: result.closedEntrySeq,

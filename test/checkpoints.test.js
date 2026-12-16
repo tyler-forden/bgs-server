@@ -101,8 +101,8 @@ function assertShapeAndChain(rt, truth, label) {
 // --- The long Splendor drive ------------------------------------------------
 // Alternating visits: return the pool, take three gems, prestige every
 // fifth visit, reserve a Tier I card (a draw from the SHUFFLED deck)
-// every seventh — spawns, removals, counter changes and stack draws
-// mixed across 200+ entries.
+// every seventh — pool-to-pool spawns (takes and returns), counter
+// changes and stack draws mixed across 200+ entries.
 function driveSplendor(tableId, targetEntries) {
   const rt = createRuntime(splendor, tableId);
   const { truth, step } = track(rt, splendor, tableId);
@@ -110,21 +110,23 @@ function driveSplendor(tableId, targetEntries) {
   step(() => must(appendAction(rt, { type: 'seat_claimed', actor: 'Tyler', payload: { seat: 'P1', username: 'Tyler' }, idempotencyKey: `${tableId}-s1` }), 'seat 1'));
   step(() => must(appendAction(rt, { type: 'seat_claimed', actor: 'Matt', payload: { seat: 'P2', username: 'Matt' }, idempotencyKey: `${tableId}-s2` }), 'seat 2'));
   const players = [
-    { name: 'Tyler', pool: 'p1-gems', reserved: 'p1-reserved', prestige: 'p1-prestige' },
-    { name: 'Matt', pool: 'p2-gems', reserved: 'p2-reserved', prestige: 'p2-prestige' },
+    { name: 'Tyler', pools: { emerald: 'p1-gems-emerald', sapphire: 'p1-gems-sapphire', ruby: 'p1-gems-ruby' }, reserved: 'p1-reserved', prestige: 'p1-prestige' },
+    { name: 'Matt', pools: { emerald: 'p2-gems-emerald', sapphire: 'p2-gems-sapphire', ruby: 'p2-gems-ruby' }, reserved: 'p2-reserved', prestige: 'p2-prestige' },
   ];
   let visit = 0;
   while (rt.entries.length < targetEntries) {
     visit++;
     const p = players[(visit - 1) % 2];
-    const poolPieces = Object.values(rt.state.pieces).filter(
-      (x) => x.location && x.location.component === p.pool
-    );
-    for (const piece of poolPieces) {
-      step(() => must(appendAction(rt, { type: 'piece_removed', actor: p.name, payload: { pieceId: piece.id } }), 'return gem'));
+    // Holdings are pool stock now: returning the pool spawns each held
+    // token out of its pool back into the bank supply of its colour.
+    for (const [gem, poolId] of Object.entries(p.pools)) {
+      const held = rt.state.components[poolId].remaining;
+      for (let i = 0; i < held; i++) {
+        step(() => must(appendAction(rt, { type: 'piece_spawned', actor: p.name, payload: { fromSupply: poolId, to: { component: `gem-${gem}` } } }), 'return gem'));
+      }
     }
     for (const gem of ['gem-emerald', 'gem-sapphire', 'gem-ruby']) {
-      step(() => must(appendAction(rt, { type: 'piece_spawned', actor: p.name, payload: { fromSupply: gem, to: { component: p.pool } } }), 'take gem'));
+      step(() => must(appendAction(rt, { type: 'piece_spawned', actor: p.name, payload: { fromSupply: gem, to: { component: p.pools[gem.slice(4)] } } }), 'take gem'));
     }
     if (visit % 5 === 0) {
       step(() => must(appendAction(rt, { type: 'counter_changed', actor: p.name, payload: { counterId: p.prestige, delta: 1 } }), 'prestige'));

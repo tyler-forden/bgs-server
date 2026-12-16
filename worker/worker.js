@@ -21,11 +21,13 @@
 //   POST /api/tables/:id/approve-turn  GM publishes a pending turn
 //   POST /api/tables/:id/reject-turn   GM sends a pending turn back
 //   GET  /api/tables/:id/gm-context  the single-trip ruling read: state
-//                                    summary + the pending turn awaiting
-//                                    a ruling + its eventCount version
+//                                    summary + the pending turn(s) awaiting
+//                                    a ruling + the phase shape + the
+//                                    eventCount version a plan is based on
 //   POST /api/tables/:id/gm-rule     the single-trip ruling write: one
-//                                    plan (verdict + bookkeeping + final
-//                                    say + end turn) applied atomically
+//                                    plan (verdict — or a verdicts list
+//                                    ruling a whole phase — + bookkeeping
+//                                    + final say + end turn), atomically
 //   POST /api/tables/:id/undo        revert the most recent ledger entry
 //   DELETE /api/tables/:id           remove the table entirely (Games page)
 //
@@ -86,11 +88,11 @@ function stampRowFromSummary(summary, pendingVersion) {
 async function upsertStamp(env, s) {
   if (!env.DB || !s || !s.tableId) return;
   await env.DB.prepare(
-    'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, open_entry, pending_count, pending_version, event_count, last_activity_at, updated_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+    'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, awaiting, open_entry, pending_count, pending_version, event_count, last_activity_at, updated_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
       'ON CONFLICT(table_id) DO UPDATE SET setup_id = excluded.setup_id, setup_name = excluded.setup_name, ' +
       'gm_mode = excluded.gm_mode, gm_username = excluded.gm_username, players = excluded.players, ' +
-      'player_count = excluded.player_count, current_turn = excluded.current_turn, open_entry = excluded.open_entry, ' +
+      'player_count = excluded.player_count, current_turn = excluded.current_turn, awaiting = excluded.awaiting, open_entry = excluded.open_entry, ' +
       'pending_count = excluded.pending_count, pending_version = excluded.pending_version, event_count = excluded.event_count, ' +
       'last_activity_at = excluded.last_activity_at, updated_at = excluded.updated_at'
   )
@@ -103,6 +105,7 @@ async function upsertStamp(env, s) {
       JSON.stringify(s.players || []),
       s.playerCount || 0,
       s.currentTurn ?? null,
+      s.awaiting ? JSON.stringify(s.awaiting) : null,
       s.openEntry ? JSON.stringify(s.openEntry) : null,
       s.pendingCount || 0,
       s.pendingVersion || 0,
@@ -116,6 +119,7 @@ async function upsertStamp(env, s) {
 function directoryRowFromStamp(row) {
   let players = [];
   let openEntry = null;
+  let awaiting = null;
   try {
     players = JSON.parse(row.players || '[]');
   } catch {
@@ -126,6 +130,11 @@ function directoryRowFromStamp(row) {
   } catch {
     openEntry = null;
   }
+  try {
+    awaiting = row.awaiting ? JSON.parse(row.awaiting) : null;
+  } catch {
+    awaiting = null;
+  }
   return {
     tableId: row.table_id,
     setupId: row.setup_id,
@@ -134,6 +143,10 @@ function directoryRowFromStamp(row) {
     gmUsername: row.gm_username,
     players,
     currentTurn: row.current_turn ?? null,
+    // The phase's still-to-act list ([] = a declared phase with every
+    // submission in; null = no phase). Stamps written before the
+    // column existed read as null.
+    awaiting,
     openEntry,
     pendingCount: row.pending_count || 0,
     lastActivityAt: row.last_activity_at ?? null,
@@ -149,6 +162,7 @@ function directoryRowFromSummary(tableId, s) {
     gmUsername: s.gmUsername,
     players: s.seats.filter((x) => x.username).map((x) => x.username),
     currentTurn: s.markers.current_turn ?? null,
+    awaiting: s.awaiting ? [...s.awaiting.remaining] : null,
     openEntry: s.ledger.openEntry,
     // The summary's viewer-independent count of turns awaiting the
     // GM — NOT s.pending.length: that list is filtered to what THIS

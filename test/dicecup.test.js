@@ -117,6 +117,67 @@ const dumpSetup = () => diceSetup({ rollsInto: 'tray' });
     'roll: true is the ordinary behaviour, declared explicitly — it validates clean');
 }
 
+// --- Setup validation: the fan and title display declarations -------------------
+// `fan` picks a zone's fan display ('vertical' cascades its cards
+// downward, 'horizontal' sideways) and `title` places a zone's title
+// (false hides the header; a string is the text shown ON the zone
+// itself) — both pure display data, validated in the same folded pass
+// as `roll` (16 Dec 2026).
+{
+  const fanned = diceSetup({ fan: 'vertical', title: false });
+  assert(validateSetup(fanned).length === 0,
+    'a zone declaring fan: "vertical" and title: false validates clean');
+  const rowFanned = diceSetup({ fan: 'horizontal' });
+  assert(validateSetup(rowFanned).length === 0,
+    'a zone declaring fan: "horizontal" validates clean');
+  const badFan = diceSetup({ fan: 'diagonal' });
+  assert(validateSetup(badFan).some((e) => e.includes('fan') && e.includes('"vertical"') && e.includes('"horizontal"')),
+    'a fan declaration other than "vertical"/"horizontal" fails validation');
+  const fanOnSupply = diceSetup();
+  fanOnSupply.events[0].payload.component.fan = 'vertical';
+  assert(validateSetup(fanOnSupply).some((e) => e.includes('fan') && e.includes('only a zone')),
+    'a fan declaration on a non-zone component fails validation');
+  const stacked = diceSetup({ stack: 'vertical' });
+  assert(validateSetup(stacked).length === 0,
+    'a zone declaring stack: "vertical" (the no-overlap stack display) validates clean');
+  const badStack = diceSetup({ stack: 'horizontal' });
+  assert(validateSetup(badStack).some((e) => e.includes('stack') && e.includes('"vertical"')),
+    'a stack declaration other than "vertical" fails validation');
+  const stackOnSupply = diceSetup();
+  stackOnSupply.events[0].payload.component.stack = 'vertical';
+  assert(validateSetup(stackOnSupply).some((e) => e.includes('stack') && e.includes('only a zone')),
+    'a stack declaration on a non-zone component fails validation');
+  const onZoneTitle = diceSetup({ title: 'Reserved' });
+  assert(validateSetup(onZoneTitle).length === 0,
+    'a zone declaring a string title (shown on the zone itself) validates clean');
+  const badTitle = diceSetup({ title: '' });
+  assert(validateSetup(badTitle).some((e) => e.includes('title') && e.includes('true or false')),
+    'a title declaration that is neither a boolean nor a non-empty string fails validation');
+  const titleOnSupply = diceSetup();
+  titleOnSupply.events[0].payload.component.title = false;
+  assert(validateSetup(titleOnSupply).some((e) => e.includes('title') && e.includes('only a zone')),
+    'a title declaration on a non-zone component fails validation');
+}
+
+// --- Setup validation: the displayName declaration -----------------------------
+// `displayName` is the friendly name a component displays as, separate
+// from its underlying label — pure display data on ANY kind, validated
+// in the same folded pass as fan/title (16 Dec 2026).
+{
+  const named = diceSetup();
+  named.events[0].payload.component.displayName = 'Dice';
+  assert(validateSetup(named).length === 0,
+    'a component declaring a displayName validates clean');
+  const emptyName = diceSetup();
+  emptyName.events[0].payload.component.displayName = '';
+  assert(validateSetup(emptyName).some((e) => e.includes('displayName') && e.includes('non-empty string')),
+    'an empty displayName fails validation');
+  const numericName = diceSetup();
+  numericName.events[0].payload.component.displayName = 7;
+  assert(validateSetup(numericName).some((e) => e.includes('displayName') && e.includes('non-empty string')),
+    'a non-string displayName fails validation');
+}
+
 // --- A no-roll zone refuses both roll operations ----------------------------------
 {
   const rt = createRuntime(dumpSetup(), 't-cup-noroll', { gm: false, gmUsername: null, brief: null });

@@ -12,9 +12,11 @@
 // comes later in web/style.css and won the tie, so face-up playing
 // cards in zones stacked in normal flow on top of the fan offsets.
 // The fix is one rule — `.zone .piece.playing-card
-// { position: absolute }` (0,3,0) — while the flow grid's (0,4,0)
-// `.zone .zone-grid .piece.playing-card` rule must keep winning inside
-// hand zones, where `relative` is what anchors the corners.
+// { position: absolute }` (0,3,0) — while the stacked layouts' (0,4,0)
+// rules (`.zone .zone-grid .piece.playing-card`, and the fan's
+// `.zone .card-fan .piece.playing-card` for a stacked zone of nothing
+// but playing cards) must keep winning inside hand zones, where
+// `relative` is what anchors the corners.
 //
 // The other DOM suites cannot see any of this: their shim computes no
 // cascade (see test/render.test.js, test/clientcards.test.js). This
@@ -107,13 +109,38 @@ const viewFor = (pieces) => ({
   el.remove();
 }
 
-// --- The flow grid (hand zones — relative is intended there) ----------------
+// --- The stacked fan (hand zones — relative is intended there) --------------
+// A stacked zone of nothing but playing cards now fans them (render.js
+// .card-fan): the cards must STILL compute to position: relative (the
+// fan's own 0,4,0 rule — corners stay anchored to the card), and the
+// zone frame must compute to height: auto so its rows can never spill
+// over the next zone's title (Tyler's screenshot, 15 Dec 2026).
 {
   const hand = { id: 'p2-bid', kind: 'zone', label: 'Sam — hand', holds: 'card' };
   const el = render.zoneComponentEl(hand, viewFor(samBid), {});
   document.body.appendChild(el);
+  const cards = [...el.querySelectorAll('.card-fan .piece.playing-card')];
+  assert(cards.length === 3, 'the hand zone fans all three cards into its fan container');
+  assert(
+    cards.every((c) => getComputedStyle(c).position === 'relative'),
+    'a playing card in the stacked fan computes to position: relative (the fan rule wins — corners stay anchored to the card)',
+  );
+  const zone = el.querySelector('.zone');
+  assert(
+    !!zone && zone.classList.contains('zone-cardfan') && getComputedStyle(zone).height === 'auto',
+    'a fan zone\'s frame computes to height: auto — it grows with its rows instead of spilling over the next label',
+  );
+  el.remove();
+}
+
+// --- The flow grid fallback (a positioned card keeps the zone on the grid) --
+{
+  const placed = { ...samBid[0], id: 'px', location: { component: 'p2-bid', x: 0.3, y: 0.3 } };
+  const hand = { id: 'p2-bid', kind: 'zone', label: 'Sam — hand', holds: 'card' };
+  const el = render.zoneComponentEl(hand, viewFor([...samBid, placed]), {});
+  document.body.appendChild(el);
   const cards = [...el.querySelectorAll('.zone-grid .piece.playing-card')];
-  assert(cards.length === 3, 'the hand zone flows all three cards into its grid');
+  assert(cards.length === 3, 'a zone with a positioned card still flows its other cards into the grid');
   assert(
     cards.every((c) => getComputedStyle(c).position === 'relative'),
     'a playing card in the flow grid still computes to position: relative (the 0,4,0 grid rule wins — corners stay anchored to the card)',

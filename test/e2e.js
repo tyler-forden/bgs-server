@@ -23,6 +23,10 @@
 //   - The single-trip GM ruling (POST /gm-rule over GET /gm-context):
 //     one plan — verdict, bookkeeping, final say, end of the GM turn —
 //     applied atomically and refused when its baseEventCount is stale.
+//   - Simultaneous phases on GM tables: the GM declares an awaiting
+//     set (markers.awaiting), its members submit in any order, the
+//     completed phase locks, gm-context lists every pending turn, and
+//     one gm-rule plan with a verdicts list rules the whole phase.
 //   - The combined sync read (GET /sync over the table stamps): a
 //     no-change answer carries no state; a changed answer carries
 //     state + ledger delta + new actions in one payload, redacted per
@@ -1031,67 +1035,161 @@ try {
 
   // The Splendor table is laid out on a board surface (placement is config
   // data for the zoomable board view); the prestige counters stay off the
-  // board, and held gems are token pieces in the on-board pool zones.
-  // The layout is packed tight at card proportions: the card zones declare
-  // `holds: 'card'` and their rects are maxima the renderer frames tight
-  // around the cards in them, so slots/decks/zones no longer sprawl.
+  // board, and held gems are the stock of the on-board per-colour pool
+  // SUPPLIES. The layout is Tyler's seven-column band (16 Dec 2026,
+  // drafted in the gallery and saved on his approval): per player, five
+  // colour columns — that colour's pool (2 units tall) above its bought-
+  // cards zone, which declares the vertical fan — plus, at the band's
+  // left edge behind a wider gap with a divider frame in it, the gold
+  // column (the gold pool above the player's nobles zone, where won
+  // nobles cascade) and the reserved column (one zone spanning the
+  // band's full height, its cards stacked with no overlap); a frame
+  // declaring the player's seat outlines the whole band, every band
+  // component inset 0.2 units inside it. The card zones declare
+  // `holds: 'card'` and their rects are maxima the renderer frames
+  // tight around the cards in them.
   assert(spc['table-board'] && spc['table-board'].kind === 'board' &&
-    spc['table-board'].width === 21 && spc['table-board'].height === 24.5,
-    'splendor declares a 21×24.5 board surface (rearranged 14 Dec 2026: grouped, card-proportioned, no dead sprawl)');
-  assert(canon(spc['nobles'].at) === canon({ x: 2.25, y: 3.5, w: 6, h: 3.25 }),
-    'the nobles zone sits in the row beneath Player 2\'s bought band, beside the noble deck');
-  assert(canon(spc['deck-1'].at) === canon({ x: 0, y: 14, w: 2, h: 3.25 }),
+    spc['table-board'].width === 19 && spc['table-board'].height === 30.25,
+    'splendor declares a 19×30.25 board surface (seven-column player bands, tightened shop/bank spacing, 16 Dec 2026)');
+  assert(canon(spc['nobles'].at) === canon({ x: 2.15, y: 9.05, w: 6, h: 2.9 }),
+    'the nobles zone sits in the row above the tier rows, beside the noble deck');
+  assert(canon(spc['deck-1'].at) === canon({ x: 0, y: 18.2, w: 2, h: 2.9 }),
     'the tier I deck is placed at the left of its row, at card size');
-  assert(canon(spc['tier-1-slot-1'].at) === canon({ x: 2.25, y: 14, w: 2.25, h: 3.25 }),
+  assert(canon(spc['tier-1-slot-1'].at) === canon({ x: 2.15, y: 18.2, w: 2.25, h: 2.9 }),
     'tier I slot 1 is placed beside its deck, at true card proportions');
-  assert(canon(spc['tier-3-slot-4'].at) === canon({ x: 9.75, y: 7, w: 2.25, h: 3.25 }),
+  assert(canon(spc['tier-3-slot-4'].at) === canon({ x: 9.35, y: 12.1, w: 2.25, h: 2.9 }),
     'tier III slot 4 is placed at the end of the top tier row');
-  assert(canon(spc['gem-gold'].at) === canon({ x: 15.25, y: 11.8, w: 2.5, h: 2.25 }),
+  assert(canon(spc['gem-gold'].at) === canon({ x: 14.5, y: 16.9, w: 2.6, h: 2.25 }),
     'the gem bank is a compact 2×3 block immediately right of the tier rows');
-  assert(canon(spc['p1-cards'].at) === canon({ x: 0, y: 21, w: 18, h: 3.25 }) &&
-    canon(spc['p2-cards'].at) === canon({ x: 0, y: 0, w: 21, h: 3.25 }),
-    'bought-card areas sit along each player\'s own edge of the board');
-  assert(spc['p1-cards'].at.w >= 18 && spc['p2-cards'].at.w >= 20,
-    'bought-card areas stay wide enough that a dozen bought cards sit at a readable fan step');
-  assert(canon(spc['p1-gems'].at) === canon({ x: 0, y: 17.5, w: 7.5, h: 3.25 }) &&
-    canon(spc['p2-gems'].at) === canon({ x: 13.25, y: 3.5, w: 7.5, h: 3.25 }),
-    'each player\'s gem pool sits on the board along their own edge, by their card areas');
+  assert(Math.abs(spc['tier-1-slot-1'].at.x - (spc['deck-1'].at.x + spc['deck-1'].at.w) - 0.15) < 1e-9 &&
+    Math.abs(spc['tier-1-slot-2'].at.x - (spc['tier-1-slot-1'].at.x + spc['tier-1-slot-1'].at.w) - 0.15) < 1e-9 &&
+    Math.abs(spc['gem-onyx'].at.x - (spc['tier-1-slot-4'].at.x + spc['tier-1-slot-4'].at.w) - 0.15) < 1e-9 &&
+    Math.abs(spc['gem-gold'].at.x - (spc['gem-onyx'].at.x + spc['gem-onyx'].at.w) - 0.15) < 1e-9,
+    'the shop items and the shop-to-bank gap all use the tightened 0.15-unit gutter');
+  assert(canon(spc['p1-cards-diamond'].at) === canon({ x: 5.9, y: 23.95, w: 2.4, h: 6 }) &&
+    canon(spc['p2-cards-onyx'].at) === canon({ x: 16.1, y: 2.75, w: 2.4, h: 6 }),
+    'each colour\'s bought-cards zone stands in its own column along the player\'s edge');
+  assert(canon(spc['p1-gems-emerald'].at) === canon({ x: 11, y: 21.7, w: 2.4, h: 2 }) &&
+    canon(spc['p2-gems-emerald'].at) === canon({ x: 11, y: 0.5, w: 2.4, h: 2 }),
+    'each colour\'s gem pool sits directly above its bought-cards zone in the same column, 2 units tall');
+  assert(canon(spc['p1-gems-gold'].at) === canon({ x: 0.2, y: 21.7, w: 2.4, h: 2 }) &&
+    canon(spc['p1-nobles'].at) === canon({ x: 0.2, y: 23.95, w: 2.4, h: 6 }) &&
+    canon(spc['p2-nobles'].at) === canon({ x: 0.2, y: 2.75, w: 2.4, h: 6 }),
+    'the gold column at the band\'s edge carries the gold pool above the player\'s nobles zone');
+  assert(canon(spc['p1-reserved'].at) === canon({ x: 2.75, y: 21.7, w: 2.4, h: 8.25 }) &&
+    canon(spc['p2-reserved'].at) === canon({ x: 2.75, y: 0.5, w: 2.4, h: 8.25 }),
+    'the reserved column beside the gold column spans the band\'s full height');
+  assert(spc['p1-reserved'].at.x + spc['p1-reserved'].at.w < spc['p1-cards-diamond'].at.x - 0.5 &&
+    canon(spc['p1-divider'].at) === canon({ x: 5.485, y: 21.7, w: 0.08, h: 8.25 }) &&
+    canon(spc['p2-divider'].at) === canon({ x: 5.485, y: 0.5, w: 0.08, h: 8.25 }),
+    'the reserved section is set apart: a noticeably wider gap before the first bought column, with a divider frame standing in it');
+  assert(spc['p1-frame'].kind === 'frame' && spc['p2-frame'].kind === 'frame' &&
+    canon(spc['p1-frame'].at) === canon({ x: 0, y: 21.5, w: 18.7, h: 8.65 }) &&
+    canon(spc['p2-frame'].at) === canon({ x: 0, y: 0.3, w: 18.7, h: 8.65 }) &&
+    spc['p1-frame'].seat === 'P1' && spc['p2-frame'].seat === 'P2',
+    'a frame outlines each player\'s whole band (all seven columns) and declares the player\'s seat, so it carries their name as its title');
   assert(spc['nobles'].holds === 'card' && spc['tier-2-slot-3'].holds === 'card' &&
-    spc['p1-cards'].holds === 'card' && spc['p2-reserved'].holds === 'card',
+    spc['p1-cards-ruby'].holds === 'card' && spc['p2-reserved'].holds === 'card' &&
+    spc['p1-nobles'].holds === 'card' && spc['p2-nobles'].holds === 'card',
     'splendor card zones designate themselves with holds: "card" (config data)');
   {
+    // The display declarations (16 Dec 2026), all generic config data:
+    // every zone hides its header title — except the reserved zones,
+    // which declare their title as text shown ON the zone itself; the
+    // bought-cards zones declare the vertical fan; every gem pool —
+    // bank supplies and player pools alike — declares its gem's
+    // colour on the component itself for the shade + outline.
+    const zoneIds = Object.values(spc).filter((c) => c.kind === 'zone').map((c) => c.id);
+    assert(zoneIds.length > 0 && zoneIds.every((id) =>
+      id.endsWith('-reserved') ? spc[id].title === 'Reserved' : spc[id].title === false),
+      'splendor zones hide their header titles, except the reserved zones, which declare title: "Reserved" (on the zone itself)');
+    assert(['diamond', 'sapphire', 'emerald', 'ruby', 'onyx'].every((g) =>
+      spc[`p1-cards-${g}`].fan === 'vertical' && spc[`p2-cards-${g}`].fan === 'vertical') &&
+      spc['p1-nobles'].fan === 'vertical' && spc['p2-nobles'].fan === 'vertical',
+      'the bought-cards zones AND the nobles zones declare fan: "vertical" — won nobles cascade like bought cards');
+    assert(spc['p1-reserved'].stack === 'vertical' && spc['p2-reserved'].stack === 'vertical' &&
+      !('fan' in spc['p1-reserved']) && !('fan' in spc['p2-reserved']),
+      'the reserved zones declare stack: "vertical" and no fan — their cards sit at full size, one below another, no overlap');
+    assert(['emerald', 'sapphire', 'ruby', 'diamond', 'onyx', 'gold'].every((g) =>
+      typeof spc[`gem-${g}`].color === 'string') &&
+      ['diamond', 'sapphire', 'emerald', 'ruby', 'onyx', 'gold'].every((g) =>
+        typeof spc[`p1-gems-${g}`].color === 'string' && typeof spc[`p2-gems-${g}`].color === 'string'),
+      'the bank supplies and every per-colour player pool declare their gem colour on the component itself');
+    const gemDisplayNames = {
+      diamond: 'Diamonds', sapphire: 'Sapphires', emerald: 'Emeralds',
+      ruby: 'Rubies', onyx: 'Onyx', gold: 'Gold',
+    };
+    assert(Object.entries(gemDisplayNames).every(([g, displayName]) =>
+      spc[`gem-${g}`].displayName === displayName &&
+      spc[`p1-gems-${g}`].displayName === displayName &&
+      spc[`p2-gems-${g}`].displayName === displayName),
+      'the bank supplies and every player pool declare their friendly gem display names');
+    const boughtZoneColors = {
+      diamond: '#7d94a8', sapphire: '#2569c4', emerald: '#1a9e54',
+      ruby: '#cf2e35', onyx: '#2b2b30',
+    };
+    assert(Object.entries(boughtZoneColors).every(([g, color]) =>
+      spc[`p1-cards-${g}`].color === color && spc[`p2-cards-${g}`].color === color) &&
+      !('color' in spc['p1-reserved']) && !('color' in spc['p2-reserved']) &&
+      !('color' in spc['p1-nobles']) && !('color' in spc['p2-nobles']),
+      'each bought-cards zone declares the colour of card that belongs there; reserved and nobles zones declare no colour');
+    assert(!('color' in spc['deck-1']) && !('color' in spc['noble-deck']),
+      'the decks declare NO component colour (their backs\' colours are prototype data, never a pool tint)');
+  }
+  {
     // Zone sort order is config data too: the bought-cards zones declare
-    // theirs (bonus colour in the declared order, then points, then
-    // tier); reserved zones and pools declare none.
+    // theirs (bonus colour — a no-op inside one colour's column — then
+    // points, then tier); the reserved zones declare theirs (points,
+    // then tier, then bonus colour — a mixed-colour zone, so points
+    // leads); the player nobles zones declare theirs (points, then
+    // label — a deterministic cascade); pools and the shop nobles zone
+    // declare none.
     const boughtSort = [
       { key: 'bonus.gem', order: ['emerald', 'sapphire', 'ruby', 'diamond', 'onyx'] },
       'points', 'tier',
     ];
-    assert(canon(spc['p1-cards'].sort) === canon(boughtSort) &&
-      canon(spc['p2-cards'].sort) === canon(boughtSort) &&
-      !('sort' in spc['p1-reserved']) && !('sort' in spc['p2-reserved']) &&
-      !('sort' in spc['p1-gems']) && !('sort' in spc['nobles']),
-      'splendor bought-cards zones declare their sort order; reserved/pool/noble zones declare none');
+    const reservedSort = [
+      'points', 'tier',
+      { key: 'bonus.gem', order: ['emerald', 'sapphire', 'ruby', 'diamond', 'onyx'] },
+    ];
+    assert(canon(spc['p1-cards-ruby'].sort) === canon(boughtSort) &&
+      canon(spc['p2-cards-emerald'].sort) === canon(boughtSort) &&
+      canon(spc['p1-reserved'].sort) === canon(reservedSort) &&
+      canon(spc['p2-reserved'].sort) === canon(reservedSort) &&
+      canon(spc['p1-nobles'].sort) === canon(['points', 'label']) &&
+      canon(spc['p2-nobles'].sort) === canon(['points', 'label']) &&
+      !('sort' in spc['p1-gems-ruby']) && !('sort' in spc['nobles']),
+      'splendor bought-cards, reserved and nobles zones declare their sort orders; pools and the shop nobles zone declare none');
   }
   {
+    // Frames are exempt from the pairwise overlap check by design: a
+    // band frame CONTAINS its band's slots, and a divider stands inside
+    // its band's frame. Everything else must tile cleanly.
     const placed = Object.values(spc).filter((c) => c.at);
+    const tiled = placed.filter((c) => c.kind !== 'frame');
     const overlap = (a, b) =>
       a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
     let bad = null;
     for (const c of placed) {
-      if (c.at.x < 0 || c.at.y < 0 || c.at.x + c.at.w > 21 || c.at.y + c.at.h > 24.5) bad = `${c.id} out of bounds`;
-      for (const o of placed) if (o !== c && overlap(c.at, o.at)) bad = `${c.id} overlaps ${o.id}`;
+      if (c.at.x < 0 || c.at.y < 0 || c.at.x + c.at.w > 19 || c.at.y + c.at.h > 30.25) bad = `${c.id} out of bounds`;
     }
-    assert(bad === null, `splendor board geometry: no overlaps, nothing out of bounds${bad ? ` (${bad})` : ''}`);
+    for (const c of tiled) {
+      for (const o of tiled) if (o !== c && overlap(c.at, o.at)) bad = `${c.id} overlaps ${o.id}`;
+    }
+    assert(bad === null, `splendor board geometry: no overlaps (frames excepted), nothing out of bounds${bad ? ` (${bad})` : ''}`);
   }
   assert(!('at' in spc['p1-prestige']) && !('at' in spc['p2-prestige']),
     'splendor prestige counters carry no board placement (side panel)');
   assert(!spc['p1-gem-emerald'] && !spc['p2-gem-gold'],
-    'splendor has no held-gem counters — held gems are token pieces in the pools');
+    'splendor has no held-gem counters — held gems are the stock of the pool supplies');
   assert(noblePieces.every((p) => typeof p.location.x === 'number' && typeof p.location.y === 'number'),
     'dealt nobles carry their spread positions within the nobles zone');
-  for (const z of ['nobles', 'p1-cards', 'p1-reserved', 'p2-cards', 'p2-reserved', 'p1-gems', 'p2-gems']) {
+  for (const z of ['nobles', 'p1-cards-ruby', 'p1-reserved', 'p2-cards-emerald', 'p2-reserved', 'p1-nobles', 'p2-nobles']) {
     assert(spc[z] && spc[z].kind === 'zone', `splendor zone ${z} exists`);
+  }
+  for (const s of ['p1-gems-diamond', 'p1-gems-gold', 'p2-gems-onyx', 'p2-gems-gold']) {
+    assert(spc[s] && spc[s].kind === 'supply' && spc[s].remaining === 0,
+      `splendor player pool ${s} is a supply starting empty`);
   }
   for (const p of ['p1', 'p2']) {
     assert(spc[`${p}-prestige`] && spc[`${p}-prestige`].value === 0, `${p} prestige counter starts at 0`);
@@ -1259,20 +1357,23 @@ try {
     'ninety-nine hands declare their owning seats (private areas) and sit off the board');
   {
     // Zone sort order (display-only config data): every hand declares
-    // suit-then-rank; bid, won-tricks and trick zones declare none. The
-    // dummy game's hands — the dummy's public one included — declare it
-    // too.
+    // suit-then-rank; bid and trick zones declare none. The dummy
+    // game's hands — the dummy's included — declare it too.
     const handSort = ['suitOrder', 'rankOrder'];
     assert(canon(nnc['p1-hand'].sort) === canon(handSort) &&
       canon(nnc['p2-hand'].sort) === canon(handSort) &&
       canon(nnc['p3-hand'].sort) === canon(handSort) &&
-      !('sort' in nnc['p1-bid']) && !('sort' in nnc['p1-won']) && !('sort' in nnc['trick']),
-      'ninety-nine hands declare sort by suit then rank; bid/won/trick zones declare none');
+      !('sort' in nnc['p1-bid']) && !('sort' in nnc['trick']),
+      'ninety-nine hands declare sort by suit then rank; bid/trick zones declare none');
     const ndc = Object.fromEntries(ndState.components.map((c) => [c.id, c]));
     assert(canon(ndc['p1-hand'].sort) === canon(handSort) &&
       canon(ndc['dummy-hand'].sort) === canon(handSort) &&
-      !('sort' in ndc['dummy-bid']) && !('sort' in ndc['dummy-won']),
-      'the dummy game\'s hands (dummy included) declare the same sort; its bid/won zones declare none');
+      !('sort' in ndc['dummy-bid']),
+      'the dummy game\'s hands (dummy included) declare the same sort; its bid zone declares none');
+    assert(!('p1-won' in nnc) && !('dummy-won' in ndc) &&
+      nnc['p1-tricks'].kind === 'counter' && nnc['p3-tricks'].kind === 'counter' &&
+      ndc['dummy-tricks'].kind === 'counter',
+      'won tricks are counters now, not zones: no won-tricks zones in either setup; every hand has a tricks counter');
   }
   const handOf = (st, zone) => Object.values(st.pieces).filter((p) => p.location.component === zone);
   await send(nn, 'seat_claimed', 'Tyler', { seat: 'P1', username: 'Tyler' });
@@ -1349,13 +1450,17 @@ try {
     'the GM reads every private hand in full');
   assert(handOf(await getState(ng, 'Janelle'), 'p1-hand').every((p) => p.hidden),
     'on a GM table a non-owner still reads stubs');
-  // The dummy's hand is public by design; an unclaimed seat's hand is
-  // hidden from everyone but a GM.
+  // The dummy's hand deals PRIVATE to the holder 'dummy' (Tyler, 15 Dec
+  // 2026 — the pagat rule: every hand is dealt face down, and the dummy
+  // is turned face up only after the bids and any declarations, by the
+  // GM flipping the zone public — see the zone_privacy_set section
+  // below). Until the flip a player reads stubs; an unclaimed seat's
+  // hand is hidden from everyone but a GM.
   r = await req('POST', '/api/tables', { setupId: 'ninety-nine-dummy' });
   const ndPublic = await getState(r.data.tableId, 'Tyler');
   assert(handOf(ndPublic, 'dummy-hand').length === 9 &&
-    handOf(ndPublic, 'dummy-hand').every((p) => typeof p.rank === 'string' && !p.hidden),
-    'the dummy hand is public: full faces for any reader');
+    handOf(ndPublic, 'dummy-hand').every((p) => p.hidden === true && !('rank' in p)),
+    'the dummy hand deals hidden: a player reads face-down stubs until the GM flips it public');
   assert(handOf(ndPublic, 'p2-hand').every((p) => p.hidden),
     'an unclaimed seat\'s hand is hidden from everyone (no holder, no view)');
 
@@ -1365,25 +1470,37 @@ try {
   // the generic mechanism): the bidder and the GM read the faces,
   // opponents and spectators read stubs. The dummy's bid zone names a
   // holder no player can claim ('dummy' — the dummy holds no seat), so
-  // only the GM reads it. At the end of the deal the GM moves every bid
-  // into the public Revealed bids zone, where everyone can read them;
-  // both briefs carry that procedure.
+  // only the GM reads it. At the end of the deal the GM flips every bid
+  // zone public in place (zone_privacy_set), where everyone can read
+  // them; both briefs carry that procedure. There is no Revealed bids
+  // zone — Tyler, 15 Dec 2026: pointless now that zones flip.
   assert(nnc['p1-bid'].private === 'P1' && nnc['p2-bid'].private === 'P2' &&
     nnc['p3-bid'].private === 'P3' &&
-    nnc['revealed-bids'] && !('private' in nnc['revealed-bids']) &&
-    nnc['revealed-bids'].at && nnc['revealed-bids'].at.x === 10,
-    'ninety-nine bid zones are private to their seats; the Revealed bids zone is public and placed');
-  assert(nnc['p1-bid'].at.w === 6 && nnc['revealed-bids'].at.w === 6 && nnc['trick'].at.w === 6,
-    'bid, trick and reveal slots are 6 units wide — three cards fan side by side at full spread, never a pile (Tyler, 15 Dec 2026)');
+    !('revealed-bids' in nnc),
+    'ninety-nine bid zones are private to their seats; there is no Revealed bids zone — a bid is revealed by flipping its zone public in place');
+  assert(nnc['p1-bid'].at.w === 6 && nnc['trick'].at.w === 12,
+    'bid slots are 6 units wide — three cards fan side by side at full spread, never a pile (Tyler, 15 Dec 2026); the trick zone spans the middle row at 12');
   {
     const ndc3 = Object.fromEntries(ndState.components.map((c) => [c.id, c]));
     assert(ndc3['p1-bid'].private === 'P1' && ndc3['p2-bid'].private === 'P2' &&
-      ndc3['dummy-bid'].private === 'dummy' && !!ndc3['revealed-bids'],
-      'the dummy game: live players\' bid zones are private to their seats; the dummy\'s names a holder no player can claim');
+      ndc3['dummy-bid'].private === 'dummy' && ndc3['dummy-hand'].private === 'dummy' &&
+      !('revealed-bids' in ndc3),
+      'the dummy game: live players\' bid zones are private to their seats; the dummy\'s hand and bid name a holder no player can claim; no Revealed bids zone');
   }
-  assert(nnEntry.brief.includes('Revealed bids zone') && nnEntry.brief.includes('private area') &&
-    nnDummyEntry.brief.includes('Revealed bids zone') && nnDummyEntry.brief.includes('hidden from both live players'),
-    'both Ninety-nine briefs carry the private bids and the end-of-deal reveal into the Revealed bids zone');
+  assert(nnEntry.brief.includes('flip every bid zone public in place') && nnEntry.brief.includes('private area') &&
+    nnDummyEntry.brief.includes('flip every bid zone public in place') && nnDummyEntry.brief.includes('hidden from both live players') &&
+    !nnEntry.brief.includes('Revealed bids') && !nnDummyEntry.brief.includes('Revealed bids') &&
+    nnEntry.brief.includes('deals the next one in the SAME plan') && nnDummyEntry.brief.includes('deals the next one in the SAME plan'),
+    'both Ninety-nine briefs carry the private bids, the end-of-deal reveal by flipping bid zones public in place, and the same-plan re-deal');
+  {
+    const ndTiles = Object.fromEntries(ndState.components.map((c) => [c.id, c]));
+    assert(nnc['trump-readout'] && nnc['trump-readout'].kind === 'readout' && nnc['trump-readout'].marker === 'trump' &&
+      nnc['lead-readout'] && nnc['lead-readout'].kind === 'readout' && nnc['lead-readout'].marker === 'lead' &&
+      ndTiles['trump-readout'] && ndTiles['trump-readout'].marker === 'trump' &&
+      ndTiles['lead-readout'] && ndTiles['lead-readout'].marker === 'lead' &&
+      nnEntry.brief.includes('lead marker') && nnDummyEntry.brief.includes('lead marker'),
+      'both Ninety-nine setups carry two marker readout tiles (Trump, To lead) and both briefs make the GM keep the markers current');
+  }
   {
     // Tyler sets his bid on the open table: three cards, hand → bid zone.
     const tyBid = handOf(await getState(nn, 'Tyler'), 'p1-hand').slice(0, 3);
@@ -1405,15 +1522,14 @@ try {
       assert(tyBid.every((p) => !jJson.includes(p.label)),
         'no bid-card label appears anywhere in the opponent\'s state payload');
     }
-    // End of the deal: the bid moves into the public reveal zone.
-    for (const c of tyBid) {
-      await send(nn, 'piece_moved', 'Tyler', { pieceId: c.id, to: { component: 'revealed-bids' } });
-    }
-    const revealed = handOf(await getState(nn, 'Janelle'), 'revealed-bids');
+    // End of the deal: the bid zone is flipped public in place — the
+    // cards never move, and now everyone can read them where they sit.
+    await send(nn, 'zone_privacy_set', 'Tyler', { zone: 'p1-bid', private: null });
+    const revealed = handOf(await getState(nn, 'Janelle'), 'p1-bid');
     assert(revealed.length === 3 &&
       revealed.every((p) => typeof p.rank === 'string' && !p.hidden) &&
       tyBid.every((p) => revealed.some((q) => q.id === p.id && q.label === p.label)),
-      'after the bid is moved into the Revealed bids zone, everyone can read it');
+      'after the bid zone is flipped public in place, everyone can read the bid where it sits');
   }
   {
     // The dummy game: the deal itself places the dummy's bid — hidden
@@ -1439,14 +1555,76 @@ try {
       handOf(await getState(r.data.tableId, 'DummyGM'), 'dummy-bid')
         .every((p) => typeof p.rank === 'string' && !p.hidden),
       'the GM reads the dummy\'s bid in full');
-    for (const stub of dummyBidForTyler) {
-      await send(ndBidTable, 'piece_moved', 'Tyler', { pieceId: stub.id, to: { component: 'revealed-bids' } });
-    }
-    const dummyRevealed = handOf(await getState(ndBidTable, 'Janelle'), 'revealed-bids');
+    await send(ndBidTable, 'zone_privacy_set', 'Tyler', { zone: 'dummy-bid', private: null });
+    const dummyRevealed = handOf(await getState(ndBidTable, 'Janelle'), 'dummy-bid');
     assert(dummyRevealed.length === 3 &&
       dummyRevealed.every((p) => typeof p.rank === 'string' && !p.hidden) &&
       dummyBidForTyler.every((s) => dummyRevealed.some((q) => q.id === s.id)),
-      'the dummy\'s bid, moved into the Revealed bids zone, is readable by everyone');
+      'the dummy\'s bid zone, flipped public in place, is readable by everyone');
+  }
+
+  // === Zone privacy flips: zone_privacy_set ================================
+  // Tyler, 15 Dec 2026: "Do it properly. Allow a zone to flip from
+  // private to public and vice versa." A generic movement: the zone's
+  // `private` designation is state, set at runtime like any other
+  // movement, and redaction follows the CURRENT designation on every
+  // read path — history included (a flip to public makes the zone's
+  // recorded past readable; a flip back re-hides it).
+  {
+    r = await req('POST', '/api/tables', { setupId: 'ninety-nine-dummy', gm: true, gmUsername: 'FlipGM' });
+    const nf = r.data.tableId;
+    await send(nf, 'seat_claimed', 'Tyler', { seat: 'P1', username: 'Tyler' });
+    await send(nf, 'seat_claimed', 'Janelle', { seat: 'P2', username: 'Janelle' });
+    const compsOf = (st) => Object.fromEntries(st.components.map((c) => [c.id, c]));
+    const dealIntoDummy = (entries) => entries.flatMap((e) => e.actions)
+      .find((a) => a.type === 'piece_spawned' && a.payload.to && a.payload.to.component === 'dummy-hand');
+    assert(handOf(await getState(nf, 'Tyler'), 'dummy-hand').every((p) => p.hidden),
+      'flip: before it, a player reads stubs for the dummy hand');
+    assert(handOf(await getState(nf, 'FlipGM'), 'dummy-hand').every((p) => typeof p.rank === 'string'),
+      'flip: before it, the GM reads the dummy hand in full');
+    assert(dealIntoDummy(await getLedger(nf, 'Tyler')).text.includes('face-down'),
+      'flip: while the zone is private, the recorded deal into it reads scrubbed for a player');
+    // The GM flips the dummy hand public — the post-bidding reveal.
+    const eventsBefore = (await getState(nf)).eventCount;
+    r = await send(nf, 'zone_privacy_set', 'FlipGM', { zone: 'dummy-hand', private: null });
+    assert(r.status === 200, 'the GM flips the dummy hand public');
+    const nfPublic = await getState(nf, 'Tyler');
+    assert(nfPublic.eventCount === eventsBefore + 1 &&
+      !('private' in compsOf(nfPublic)['dummy-hand']) &&
+      handOf(nfPublic, 'dummy-hand').every((p) => typeof p.rank === 'string' && !p.hidden),
+      'after the flip every player reads the dummy hand in full and the designation is gone');
+    const flipAction = (await getLedger(nf, 'Tyler')).flatMap((e) => e.actions)
+      .find((a) => a.type === 'zone_privacy_set');
+    assert(flipAction && flipAction.text.includes('made "Dummy — hand" public') &&
+      flipAction.payload.was === 'dummy' && flipAction.payload.private === null,
+      'the ledger records the flip with readable text and the designation it replaced');
+    assert(!dealIntoDummy(await getLedger(nf, 'Tyler')).text.includes('face-down'),
+      'history follows the current designation: the recorded deal reads openly while the zone is public');
+    await req('POST', `/api/tables/${nf}/end-turn`, { actor: 'FlipGM', idempotencyKey: 'flipgm-end-1' });
+    // And back: private again — players lose the faces, history re-hides.
+    r = await send(nf, 'zone_privacy_set', 'FlipGM', { zone: 'dummy-hand', private: 'dummy' });
+    assert(r.status === 200 &&
+      compsOf(await getState(nf, 'Tyler'))['dummy-hand'].private === 'dummy' &&
+      handOf(await getState(nf, 'Tyler'), 'dummy-hand').every((p) => p.hidden),
+      'flipping back to private re-hides the hand from players');
+    assert(dealIntoDummy(await getLedger(nf, 'Tyler')).text.includes('face-down'),
+      'history follows the flip back: the recorded deal reads scrubbed again');
+    // Undo reverts the flip: the designation it replaced is restored.
+    r = await req('POST', `/api/tables/${nf}/undo`, { actor: 'FlipGM' });
+    assert(r.status === 200 &&
+      !('private' in compsOf(await getState(nf, 'Tyler'))['dummy-hand']) &&
+      handOf(await getState(nf, 'Tyler'), 'dummy-hand').every((p) => typeof p.rank === 'string'),
+      'undoing the flip restores the previous designation (public again)');
+    // Validation: only zones flip, and only to a holder string or null.
+    r = await send(nf, 'zone_privacy_set', 'FlipGM', { zone: 'no-such-zone', private: null });
+    assert(r.status === 400 && r.data.error.includes('unknown component'),
+      'a flip naming an unknown component is refused');
+    r = await send(nf, 'zone_privacy_set', 'FlipGM', { zone: 'deck', private: null });
+    assert(r.status === 400 && r.data.error.includes('only a zone'),
+      'a flip naming a non-zone is refused');
+    r = await send(nf, 'zone_privacy_set', 'FlipGM', { zone: 'dummy-hand', private: 42 });
+    assert(r.status === 400 && r.data.error.includes('holder string'),
+      'a flip to a non-string holder is refused');
   }
 
   // Stack draws deal distinct cards and decrement; returning restores.
@@ -1483,27 +1661,48 @@ try {
     canon(drawnC.cost) === canon(drawnA.cost) && canon(drawnC.bonus) === canon(drawnA.bonus),
     'the returned card is the next one dealt again (stack order preserved)');
 
-  // Taking gems is a physical take: a token piece moves from a bank supply
-  // into the player's pool zone — the ordinary generic spawn, nothing
-  // Splendor-specific — and the bank counts down. The taken token carries
-  // no in-zone spot; arranging it in the pool is the renderer's job.
-  const take1 = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'gem-emerald', to: { component: 'p1-gems' } });
-  const take2 = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'gem-ruby', to: { component: 'p1-gems' } });
+  // Taking gems is a pool-to-pool move: a spawn out of a bank supply
+  // INTO the player's pool supply for that colour — the ordinary generic
+  // spawn with a supply destination, nothing Splendor-specific. No
+  // piece is created: the bank counts down and the pool counts up, and
+  // the recorded action names both pools (no pieceId is recorded).
+  const take1 = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'gem-emerald', to: { component: 'p1-gems-emerald' } });
+  const take2 = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'gem-ruby', to: { component: 'p1-gems-ruby' } });
   assert(take1.status === 200 && take2.status === 200, 'taking gems from the bank into a player pool succeeds');
   spState = await getState(sp);
-  const poolGems = Object.values(spState.pieces).filter((p) => p.location.component === 'p1-gems');
-  assert(poolGems.length === 2 && poolGems.every((p) => p.kind === 'gem') &&
-    poolGems.some((p) => p.label === 'Emerald') && poolGems.some((p) => p.label === 'Ruby'),
-    'the pool holds the taken gem tokens as pieces');
-  assert(poolGems.every((p) => typeof p.location.x !== 'number' && typeof p.location.y !== 'number'),
-    'taken tokens carry no in-zone position (the renderer arranges them in the pool)');
+  assert(spComps(spState)['p1-gems-emerald'].remaining === 1 && spComps(spState)['p1-gems-ruby'].remaining === 1,
+    'each taken token joins the stock of the pool of its own colour');
+  assert(!Object.values(spState.pieces).some((p) => p.location.component.startsWith('p1-gems-')),
+    'a take creates no loose token pieces — holdings are pool stock, never pieces');
   assert(spComps(spState)['gem-emerald'].remaining === 3 && spComps(spState)['gem-ruby'].remaining === 3,
     'the bank supplies count down as tokens are taken');
-  const payBack = await send(sp, 'piece_removed', 'Tester', { pieceId: poolGems[0].id });
-  assert(payBack.status === 200, 'paying a token back to the bank succeeds');
+  const takeEvents = (await getEvents(sp)).events.filter(
+    (a) => a.type === 'piece_spawned' && a.payload.to && a.payload.to.component === 'p1-gems-emerald');
+  assert(takeEvents.length === 1 && !('pieceId' in takeEvents[0].payload) &&
+    takeEvents[0].payload.fromSupply === 'gem-emerald',
+    'the recorded take names both pools and no piece (playback flies the token pool to pool)');
+  // Paying is the same move in reverse: a spawn out of the player's
+  // pool into the bank supply.
+  const payBack = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'p1-gems-emerald', to: { component: 'gem-emerald' } });
+  assert(payBack.status === 200, 'paying a token back to the bank (pool to pool) succeeds');
   spState = await getState(sp);
-  assert(Object.values(spState.pieces).filter((p) => p.location.component === 'p1-gems').length === 1,
-    'the paid token leaves the pool');
+  assert(spComps(spState)['p1-gems-emerald'].remaining === 0 && spComps(spState)['gem-emerald'].remaining === 4,
+    'the paid token leaves the pool stock and rejoins the bank');
+  // Spawning from a supply into itself is a recorded no-op.
+  const selfSpawn = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'gem-ruby', to: { component: 'gem-ruby' } });
+  spState = await getState(sp);
+  assert(selfSpawn.status === 200 && spComps(spState)['gem-ruby'].remaining === 3,
+    'a spawn from a supply into itself changes no stock');
+  // A piece dropped onto a FOREIGN supply is absorbed into that
+  // supply's stock (piece_removed with toSupply): a reserved card
+  // drawn earlier goes not back to its deck but into the ruby bank.
+  const reservedCard = Object.values(spState.pieces).find((p) => p.location.component === 'p1-reserved');
+  const foreign = await send(sp, 'piece_removed', 'Tester', { pieceId: reservedCard.id, toSupply: 'gem-ruby' });
+  assert(foreign.status === 200, 'removing a piece into a foreign supply succeeds');
+  spState = await getState(sp);
+  assert(!spState.pieces[reservedCard.id] && spComps(spState)['gem-ruby'].remaining === 4 &&
+    spComps(spState)['deck-1'].remaining === 34,
+    'the absorbed piece joins the foreign supply\'s stock; its origin keeps the count it lost');
 
   // A GM-run Splendor table with no explicit brief inherits the config's.
   r = await req('POST', '/api/tables', { setupId: 'splendor', gm: true, gmUsername: 'SplendorGM' });
@@ -1512,8 +1711,8 @@ try {
   assert(spGmState.gmMode === true && typeof spGmState.brief === 'string' &&
     spGmState.brief.includes('15 prestige'),
     'GM splendor table defaults to the bundled brief');
-  assert(spGmState.brief.includes('into your pool') && spGmState.brief.includes('more than 10 tokens'),
-    'the bundled brief describes taking and holding gems as token movement');
+  assert(spGmState.brief.includes('pool of that colour') && spGmState.brief.includes('across all six pools'),
+    'the bundled brief describes per-colour pools and the six-pool hand limit');
   assert(!spGmState.brief.includes('counter_changed') && !spGmState.brief.includes('bank pool minus'),
     'the brief no longer records held gems as counters');
 
@@ -1693,16 +1892,17 @@ try {
   // never changes and entries written before the claim keep their words.
   {
     const sc = Object.fromEntries(spState.components.map((c) => [c.id, c]));
-    assert(sc['p1-gems'].seat === 'P1' && sc['p1-cards'].seat === 'P1' && sc['p1-reserved'].seat === 'P1' &&
-      sc['p2-gems'].seat === 'P2' && sc['p1-prestige'].seat === 'P1' && sc['p2-prestige'].seat === 'P2' &&
-      !('seat' in sc['nobles']) && !('seat' in sc['gem-emerald']),
-      'splendor: each player\'s pool, bought and reserved zones and prestige counter declare their seat');
-    assert(nnc['p1-hand'].seat === 'P1' && nnc['p1-bid'].seat === 'P1' && nnc['p1-won'].seat === 'P1' &&
+    assert(sc['p1-gems-emerald'].seat === 'P1' && sc['p1-cards-ruby'].seat === 'P1' && sc['p1-reserved'].seat === 'P1' &&
+      sc['p1-nobles'].seat === 'P1' && sc['p2-nobles'].seat === 'P2' && sc['p1-frame'].seat === 'P1' && sc['p2-frame'].seat === 'P2' &&
+      sc['p2-gems-gold'].seat === 'P2' && sc['p1-prestige'].seat === 'P1' && sc['p2-prestige'].seat === 'P2' &&
+      !('seat' in sc['nobles']) && !('seat' in sc['gem-emerald']) && !('seat' in sc['p1-divider']),
+      'splendor: each player\'s pools, bought, reserved and nobles zones, prestige counter and band frame declare their seat');
+    assert(nnc['p1-hand'].seat === 'P1' && nnc['p1-bid'].seat === 'P1' && nnc['p1-tricks'].seat === 'P1' &&
       nnc['p1-score'].seat === 'P1' && nnc['p3-score'].seat === 'P3' && !('seat' in nnc['trick']),
-      'ninety-nine: hands, bid zones, won-tricks zones and score counters declare their seats');
+      'ninety-nine: hands, bid zones, tricks counters and score counters declare their seats');
     const ndc2 = Object.fromEntries(ndState.components.map((c) => [c.id, c]));
     assert(ndc2['p1-hand'].seat === 'P1' && ndc2['p2-score'].seat === 'P2' &&
-      !('seat' in ndc2['dummy-hand']) && !('seat' in ndc2['dummy-bid']) && !('seat' in ndc2['dummy-score']),
+      !('seat' in ndc2['dummy-hand']) && !('seat' in ndc2['dummy-bid']) && !('seat' in ndc2['dummy-score']) && !('seat' in ndc2['dummy-tricks']),
       'ninety-nine dummy: the live players\' components declare seats; the dummy\'s declare none');
 
     // Action text: generic before the claim, the player's name after.
@@ -1712,23 +1912,23 @@ try {
       const entries = await getLedger(sl);
       return entries.flatMap((e) => e.actions.map((a) => a.text || ''));
     };
-    await send(sl, 'piece_spawned', 'alice', { fromSupply: 'gem-emerald', to: { component: 'p1-gems' } });
+    await send(sl, 'piece_spawned', 'alice', { fromSupply: 'gem-emerald', to: { component: 'p1-gems-emerald' } });
     let texts = await actionTexts();
-    assert(texts.some((t) => t.includes('Player 1 — gem pool')) && !texts.some((t) => t.includes('Janelle — gem pool')),
-      'before any claim, action text uses the generic seat label ("Player 1 — gem pool")');
+    assert(texts.some((t) => t.includes('Player 1 — Emerald pool')) && !texts.some((t) => t.includes('Janelle — Emerald pool')),
+      'before any claim, action text uses the generic seat label ("Player 1 — Emerald pool")');
     await send(sl, 'seat_claimed', 'Janelle', { seat: 'P1', username: 'Janelle' });
-    await send(sl, 'piece_spawned', 'Janelle', { fromSupply: 'gem-ruby', to: { component: 'p1-gems' } });
+    await send(sl, 'piece_spawned', 'Janelle', { fromSupply: 'gem-ruby', to: { component: 'p1-gems-ruby' } });
     await send(sl, 'counter_changed', 'Janelle', { counterId: 'p1-prestige', delta: 3 });
     texts = await actionTexts();
-    assert(texts.some((t) => t.includes('Janelle — gem pool')),
-      'after the claim, new action text names the player ("Janelle — gem pool")');
+    assert(texts.some((t) => t.includes('Janelle — Ruby pool')),
+      'after the claim, new action text names the player ("Janelle — Ruby pool")');
     assert(texts.some((t) => t.includes('"Janelle Prestige"')),
       'counter text names the player too ("Janelle Prestige")');
-    assert(texts.some((t) => t.includes('Player 1 — gem pool')),
+    assert(texts.some((t) => t.includes('Player 1 — Emerald pool')),
       'the entry written before the claim keeps its original generic wording — history is not rewritten');
     const slState = await getState(sl);
-    const slPool = slState.components.find((c) => c.id === 'p1-gems');
-    assert(slPool.label === 'Player 1 — gem pool' && slPool.seat === 'P1',
+    const slPool = slState.components.find((c) => c.id === 'p1-gems-emerald');
+    assert(slPool.label === 'Player 1 — Emerald pool' && slPool.seat === 'P1',
       'the stored component label itself never changes — substitution happens where text is generated');
   }
 
@@ -2247,6 +2447,81 @@ try {
   });
   assert(r.status === 200 && Object.keys(r.data.state.pieces).length === 2,
     'the held turn approves from a fresh context');
+
+  // --- simultaneous phases: the awaiting set + the multi-verdict plan ---------
+  // Tyler's design (15 Dec 2026): the GM declares an awaiting set
+  // (markers.awaiting); every player in the set submits in any order;
+  // when the set empties the phase locks; ONE gm-rule plan carrying a
+  // verdicts list rules the whole phase.
+  const createdPhase = await req('POST', '/api/tables', {
+    setupId: 'tic-tac-toe', gm: true, gmUsername: 'phase-gina', brief: BRIEF,
+  });
+  assert(createdPhase.status === 201 && createdPhase.data.tableId, 'phase fixture: GM table created');
+  const tp = createdPhase.data.tableId;
+  await send(tp, 'seat_claimed', 'henry', { seat: 'X', username: 'henry' });
+  await send(tp, 'seat_claimed', 'ivan', { seat: 'O', username: 'ivan' });
+  await send(tp, 'marker_set', 'phase-gina', { key: 'awaiting', value: ['henry', 'ivan'] });
+  await req('POST', `/api/tables/${tp}/end-turn`, { actor: 'phase-gina' });
+
+  let phaseState = await getState(tp, 'henry');
+  assert(phaseState.awaiting && phaseState.awaiting.remaining.join() === 'henry,ivan' && phaseState.awaiting.locked === false,
+    'the state summary carries the open phase: both players still to act');
+  r = await req('GET', '/api/tables');
+  const phaseRow = (r.data.tables || []).find((t) => t.tableId === tp);
+  assert(phaseRow && Array.isArray(phaseRow.awaiting) && phaseRow.awaiting.join() === 'henry,ivan',
+    'the directory row carries the phase\'s still-to-act list');
+
+  r = await submitTurn(tp, 'ivan', [
+    { type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 0 } } },
+  ], 'phase-ivan-1');
+  assert(r.status === 200 && r.data.pendingId, 'phase: ivan submits first, out of order');
+  const phasePendingIvan = r.data.pendingId;
+  phaseState = await getState(tp, 'ivan');
+  assert(phaseState.awaiting.remaining.join() === 'henry' && phaseState.awaiting.submitted.join() === 'ivan',
+    'the summary crosses ivan off the set');
+  r = await submitTurn(tp, 'henry', [
+    { type: 'piece_spawned', payload: { fromSupply: 'x-supply', to: { component: 'board', cell: 4 } } },
+  ], 'phase-henry-1');
+  assert(r.status === 200 && r.data.pendingId, 'phase: henry submits second, alongside ivan\'s waiting turn');
+  const phasePendingHenry = r.data.pendingId;
+  r = await submitTurn(tp, 'ivan', [
+    { type: 'piece_spawned', payload: { fromSupply: 'o-supply', to: { component: 'board', cell: 1 } } },
+  ], 'phase-ivan-2');
+  assert(r.status === 400 && /already submitted this phase/.test(r.data.error || ''),
+    'phase: a second submission from the same player is refused over HTTP');
+
+  r = await req('GET', `/api/tables/${tp}/gm-context?as=phase-gina`);
+  assert(r.status === 200 && r.data.pendingTurns && r.data.pendingTurns.length === 2 &&
+    r.data.awaiting && r.data.awaiting.locked === true,
+    'gm-context carries BOTH phase turns and the locked phase shape');
+  const phaseBase = r.data.baseEventCount;
+  r = await req('GET', `/api/tables/${tp}/gm-context?as=henry`);
+  assert(r.status === 200 && r.data.pendingTurns.length === 1 && r.data.pendingTurns[0].actor === 'henry',
+    'a phase player\'s context shows only their own turn — the other stays sealed');
+
+  r = await req('GET', `/api/tables/${tp}/sync?since=-1`);
+  assert(r.status === 200 && r.data.changed === true && r.data.state.awaiting && r.data.state.awaiting.locked === true,
+    'the sync payload carries the phase shape in its state');
+
+  r = await req('POST', `/api/tables/${tp}/gm-rule`, {
+    actor: 'phase-gina', baseEventCount: phaseBase,
+    verdicts: [
+      { pendingId: phasePendingIvan, verdict: 'approve' },
+      { pendingId: phasePendingHenry, verdict: 'approve' },
+    ],
+    actions: [
+      { type: 'marker_set', payload: { key: 'awaiting', value: null } },
+      { type: 'marker_set', payload: { key: 'current_turn', value: 'henry' } },
+    ],
+    say: 'GM: Both moves stand — play opens.',
+    idempotencyKey: 'phase-plan-1',
+  });
+  assert(r.status === 200 && r.data.verdict === 'multi' && Array.isArray(r.data.verdicts) &&
+    r.data.verdicts.length === 2 && r.data.verdicts.every((v) => v.verdict === 'approve'),
+    'POST gm-rule rules the whole phase in one multi-verdict plan');
+  assert(Object.keys(r.data.state.pieces).length === 2 && r.data.state.awaiting === null &&
+    r.data.state.pendingCount === 0,
+    'the plan\'s response state: both pieces landed, the phase cleared, nothing pending');
 
   // --- the combined sync read + table stamps -----------------------------------
   // The client's poll is ONE request (15 Dec 2026): it carries the

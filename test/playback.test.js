@@ -25,11 +25,11 @@ function assert(cond, msg) {
 }
 
 // --- step timing ---------------------------------------------------------------
-assert(stepDurationMs(1) === 420 && stepDurationMs(10) === 420,
-  'short turns step at ~420ms per action');
-assert(stepDurationMs(20) === 210 && stepDurationMs(35) === 120,
-  'long turns compress (210ms at 20 actions) down to the 120ms floor');
-assert(stepDurationMs(500) === 120 && stepDurationMs(0) === 0,
+assert(stepDurationMs(1) === 600 && stepDurationMs(10) === 600,
+  'short turns step at ~600ms per action');
+assert(stepDurationMs(20) === 300 && stepDurationMs(40) === 170,
+  'long turns compress (300ms at 20 actions) down to the 170ms floor');
+assert(stepDurationMs(500) === 170 && stepDurationMs(0) === 0,
   'the floor holds however long the turn; no actions, no time');
 
 // --- which actions are visual ----------------------------------------------------
@@ -75,7 +75,7 @@ assert(planPlayback([entry(3, 'Janelle', [move])], { ...view, playedSeqs: new Se
     view
   );
   assert(plans.length === 2 && plans[0].entrySeq === 3 && plans[1].entrySeq === 5 &&
-    plans[0].actor === 'Muse' && plans[0].visualCount === 2 && plans[0].stepMs === 420,
+    plans[0].actor === 'Muse' && plans[0].visualCount === 2 && plans[0].stepMs === 600,
     'eligible entries plan in seq order (opponent and GM alike), each with its step timing');
 }
 
@@ -156,7 +156,7 @@ const fold = (summary, action) => {
     'begin() yields the first entry\'s prevState (one piece on the board — the state before her turn)');
 
   const s1 = runner.advance();
-  assert(s1 && s1.type === 'piece_spawned' && s1.pieceId && s1.durationMs === 420 && s1.entrySeq === 2,
+  assert(s1 && s1.type === 'piece_spawned' && s1.pieceId && s1.durationMs === 600 && s1.entrySeq === 2,
     'step 1: her spawn, with the resolved piece id and the step duration');
   const s2 = runner.advance();
   assert(s2 && s2.type === 'counter_changed' && s2.counter.id === 'score' &&
@@ -323,6 +323,105 @@ const fold = (summary, action) => {
     'the folded summary lands on the recorded cell text');
   assert(runner.advance() === null && runner.done && !runner.broken,
     'the scorecard playback exhausts cleanly');
+}
+
+{
+  // Pool tracking: a spawn step names the pool it was drawn from
+  // (fromSupply, off the recorded payload); a removal step names the
+  // pool the piece returns to — its origin supply, read from the
+  // before summary, because the fold returns a piece to exactly that
+  // supply. A piece with no pool (spawned from an explicit prototype)
+  // names null on both steps, and the presenter keeps the
+  // appear/vanish behaviour for it. The presenter half (locating the
+  // pool's element and travelling the piece) is DOM work and lives in
+  // app.js; what is pinned here is the step contract it consumes.
+  const poolSetup = {
+    id: 'pb-pool', name: 'Playback Pool',
+    seats: [{ id: 'P1', label: 'Player 1' }, { id: 'P2', label: 'Player 2' }],
+    events: [
+      { type: 'component_added', payload: { component: { id: 'board', kind: 'grid', label: 'Board', rows: 3, cols: 3 } } },
+      { type: 'component_added', payload: { component: { id: 'tok-supply', kind: 'supply', label: 'Tokens', piece: { label: 'Tok', kind: 'token' }, count: 3 } } },
+    ],
+  };
+  const prt = createRuntime(poolSetup, 't-pb-pool');
+  const psend = (type, payload) => {
+    const r = appendAction(prt, { type, actor: 'Janelle', payload });
+    if (!r.ok) throw new Error(`pool fixture append failed: ${r.error}`);
+  };
+  psend('piece_spawned', { fromSupply: 'tok-supply', to: { component: 'board', cell: 0 } });
+  const pooledId = Object.values(prt.state.pieces)[0].id;
+  psend('piece_removed', { pieceId: pooledId });
+  psend('piece_spawned', { piece: { label: 'Free', kind: 'token' }, to: { component: 'board', cell: 1 } });
+  const freeId = Object.values(prt.state.pieces)[0].id;
+  psend('piece_removed', { pieceId: freeId });
+  endTurn(prt, { actor: 'Janelle' }); // a still-open entry would not play
+  const pEntries = redactEntries(prt, prt.entries, 'Tyler').map((e) => ({ ...e, prevState: stateToSummaryFields(e.prevState) }));
+  const plans = planPlayback(pEntries, { username: 'Tyler', baseline: 0, playedSeqs: new Set() });
+  assert(plans.length === 1 && plans[0].visualCount === 4,
+    'pool fixture: Janelle\'s spawn/remove turn plans as four visual steps');
+  const runner = createPlayback(plans, fold);
+  runner.begin();
+  const st1 = runner.advance();
+  assert(st1 && st1.type === 'piece_spawned' && st1.fromSupply === 'tok-supply' && st1.toSupply === null,
+    'a spawn step names the pool it was drawn from (fromSupply)');
+  const st2 = runner.advance();
+  assert(st2 && st2.type === 'piece_removed' && st2.toSupply === 'tok-supply' && st2.fromSupply === null,
+    'a removal step names the pool the piece returns to — its origin supply (toSupply)');
+  const st3 = runner.advance();
+  assert(st3 && st3.type === 'piece_spawned' && st3.fromSupply === null && st3.toSupply === null,
+    'a spawn with no pool (explicit prototype) names none — the presenter falls back to appear');
+  const st4 = runner.advance();
+  assert(st4 && st4.type === 'piece_removed' && st4.toSupply === null && st4.fromSupply === null,
+    'removing a pool-less piece names no pool — the presenter falls back to vanish');
+  assert(runner.advance() === null && runner.done && !runner.broken,
+    'the pool playback exhausts cleanly');
+}
+
+{
+  // Pool-to-pool tracking (16 Dec 2026): a spawn whose destination is
+  // a SUPPLY creates no piece — its step names BOTH pools (fromSupply
+  // off the payload, toSupply off the destination) and carries the
+  // drawn prototype as spawnProto, with pieceId null, so the presenter
+  // can fly a token clone between the pools. A removal carrying
+  // `toSupply` names that destination, not the piece's origin.
+  const p2pSetup = {
+    id: 'pb-p2p', name: 'Playback Pool To Pool',
+    seats: [{ id: 'P1', label: 'Player 1' }, { id: 'P2', label: 'Player 2' }],
+    events: [
+      { type: 'component_added', payload: { component: { id: 'board', kind: 'grid', label: 'Board', rows: 3, cols: 3 } } },
+      { type: 'component_added', payload: { component: { id: 'bank', kind: 'supply', label: 'Bank', piece: { label: 'Gem', kind: 'gem' }, count: 3 } } },
+      { type: 'component_added', payload: { component: { id: 'pool', kind: 'supply', label: 'Pool', piece: { label: 'Gem', kind: 'gem' }, count: 0 } } },
+    ],
+  };
+  const rt2 = createRuntime(p2pSetup, 't-pb-p2p');
+  const send2 = (type, payload) => {
+    const r = appendAction(rt2, { type, actor: 'Janelle', payload });
+    if (!r.ok) throw new Error(`pool-to-pool fixture append failed: ${r.error}`);
+  };
+  send2('piece_spawned', { fromSupply: 'bank', to: { component: 'pool' } }); // a take
+  send2('piece_spawned', { fromSupply: 'bank', to: { component: 'board', cell: 0 } }); // a piece on the board
+  const boardPiece = Object.values(rt2.state.pieces)[0];
+  send2('piece_removed', { pieceId: boardPiece.id, toSupply: 'pool' }); // dropped into the pool
+  endTurn(rt2, { actor: 'Janelle' });
+  assert(rt2.state.components.bank.remaining === 1 && rt2.state.components.pool.remaining === 2,
+    'pool-to-pool fixture: the take and the absorbed removal both landed as stock');
+  const entries2 = redactEntries(rt2, rt2.entries, 'Tyler').map((e) => ({ ...e, prevState: stateToSummaryFields(e.prevState) }));
+  const plans2 = planPlayback(entries2, { username: 'Tyler', baseline: 0, playedSeqs: new Set() });
+  const runner2 = createPlayback(plans2, fold);
+  runner2.begin();
+  const t1 = runner2.advance();
+  assert(t1 && t1.type === 'piece_spawned' && t1.pieceId === null &&
+    t1.fromSupply === 'bank' && t1.toSupply === 'pool' &&
+    t1.spawnProto && t1.spawnProto.label === 'Gem',
+    'a pool-to-pool spawn step names both pools and carries the drawn prototype — no piece');
+  const t2 = runner2.advance();
+  assert(t2 && t2.type === 'piece_spawned' && !!t2.pieceId && t2.toSupply === null,
+    'an ordinary spawn step still names its piece and no destination pool');
+  const t3 = runner2.advance();
+  assert(t3 && t3.type === 'piece_removed' && t3.toSupply === 'pool',
+    'a removal step names its recorded destination pool when the action carries one (toSupply)');
+  assert(runner2.advance() === null && runner2.done && !runner2.broken,
+    'the pool-to-pool playback exhausts cleanly');
 }
 
 console.log(failures === 0 ? '\nPASS' : `\n${failures} FAILURES`);

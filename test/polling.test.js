@@ -48,6 +48,15 @@ assert(pollIntervalMs({ ...gm, username: 'claude', currentTurn: 'alice', awaitin
 assert(pollIntervalMs({ ...gm, username: '', currentTurn: 'alice', awaitingApproval: false }) === FAST_POLL_MS,
   'an anonymous reader polls fast (no situation to derive)');
 
+// --- cadence: simultaneous phases -------------------------------------------------
+const phase = (remaining) => ({ declared: ['alice', 'bob'], submitted: [], remaining, locked: remaining.length === 0 });
+assert(pollIntervalMs({ ...gm, username: 'alice', currentTurn: 'alice', awaitingApproval: false, awaiting: phase(['alice', 'bob']) }) === FAST_POLL_MS,
+  'a phase member still to submit polls fast even when the marker names them (fellow submissions are news)');
+assert(pollIntervalMs({ ...gm, username: 'alice', currentTurn: 'alice', awaitingApproval: false, awaiting: phase(['bob']) }) === SLOW_POLL_MS,
+  'a phase member who has submitted (and is not awaiting a ruling read) falls back to the marker rule');
+assert(pollIntervalMs({ ...gm, username: 'carol', currentTurn: 'alice', awaitingApproval: false, awaiting: phase(['alice']) }) === FAST_POLL_MS,
+  'a non-member watching a phase polls fast (waiting on the members and the GM)');
+
 // --- hasSubmittedTurnAwaiting -----------------------------------------------------
 const pending = (actor, status, open) => ({ actor, status, open });
 assert(hasSubmittedTurnAwaiting([pending('alice', 'pending', false)], 'alice') === true,

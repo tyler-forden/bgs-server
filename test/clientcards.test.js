@@ -20,6 +20,13 @@
 // stylesheet in test/render.test.js (the harness DOM computes no
 // cascade).
 //
+// Update (later the same day): stacked zones of nothing but playing
+// cards now FAN their cards (overlapping rows in a .card-fan
+// container, smaller on mobile) instead of the full-size grid —
+// Tyler's phone screenshot showed a 12-card hand sprawling out of
+// its fixed frame over the next zone's title. The hand below renders
+// through the fan; the corner assertions are unchanged in substance.
+//
 // Run:  node test/clientcards.test.js
 
 import { bootServer, bootClient, apiRaw } from './clientharness.js';
@@ -59,14 +66,14 @@ try {
   assert(cards.length === 12,
     "the page renders exactly Tyler's 12 face-up cards (the other hands are face-down stubs)");
 
-  const inGrid = (el) => {
+  const inFan = (el) => {
     for (let n = el.parentElement; n; n = n.parentElement) {
-      if (n.classList && n.classList.contains('zone-grid')) return true;
+      if (n.classList && n.classList.contains('card-fan')) return true;
     }
     return false;
   };
-  assert(cards.every(inGrid),
-    'the hand cards render through the zone auto-arrangement grid (the path that lost the corners)');
+  assert(cards.every(inFan),
+    'the hand cards render through the stacked playing-card fan (the layout that carries the corners)');
 
   const cornersOk = cards.every((el) => {
     const want = rankById[el.dataset.pieceId];
@@ -87,11 +94,12 @@ try {
   // Tyler, 15 Dec 2026: the bid cards rendered STACKED — a single
   // overlapping pile, only the top card visible. The bid slot was 2.25
   // board units wide (a 102px frame, barely one card), so the tight fan
-  // stepped 3 cards by its 14px minimum. The setup now declares bid and
-  // reveal slots 6 units wide (three cards at full spread, like the
-  // trick zone). Through the real page: Tyler places a 3-card bid, and
-  // the three card elements in his bid slot must sit fully side by
-  // side; after the move to the reveal zone, the same must hold there.
+  // stepped 3 cards by its 14px minimum. The setup now declares the
+  // bid slot 6 units wide (three cards at full spread) and the trick
+  // zone spans the middle row at 12. Through the real page: Tyler
+  // places a 3-card bid, and the three card elements in his bid slot
+  // must sit fully side by side; after the move to the trick zone,
+  // the same must hold there.
   const move = (pieceId, component) =>
     apiRaw(base, 'POST', `/api/tables/${tableId}/events`, {
       actor: 'Tyler', type: 'piece_moved', payload: { pieceId, to: { component } },
@@ -113,13 +121,13 @@ try {
   );
   assert(sideBySide(bidEls),
     "the owner's three bid cards sit fully side by side in the private bid zone — all visible at once, no pile");
-  for (const c of bidCards) await move(c.id, 'revealed-bids');
+  for (const c of bidCards) await move(c.id, 'trick');
   const revEls = await h.until(
-    () => { const els = slotCards('revealed-bids'); return els.length === 3 ? els : null; },
-    'the three revealed cards to render in the Revealed bids slot',
+    () => { const els = slotCards('trick'); return els.length === 3 ? els : null; },
+    'the three cards to render in the Trick slot',
   );
   assert(sideBySide(revEls),
-    'the revealed bid sits fully side by side in the public reveal zone too');
+    'the bid sits fully side by side in the public trick zone too');
 
   h.restore();
 } finally {

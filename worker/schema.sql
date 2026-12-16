@@ -40,7 +40,12 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 
 -- Table stamps (15 Dec 2026): one row per table carrying ONLY public
 -- metadata — the table's version (event_count), activity time, pending
--- count/version, GM facts, whose turn it is, and who is seated. A
+-- count/version, GM facts, whose turn it is, who is seated, and (since
+-- simultaneous phases, 15 Dec 2026) the awaiting list: the usernames
+-- still to act in a declared phase, '[]' when a phase's submissions
+-- are all in, NULL when no phase is active. Existing databases gain
+-- that column with:
+--   ALTER TABLE table_stamps ADD COLUMN awaiting TEXT; A
 -- table's Durable Object rewrites its stamp after every mutation, so
 -- the Worker can answer the two hot read paths WITHOUT waking the
 -- object: the tables directory (GET /api/tables) and the client's
@@ -58,6 +63,7 @@ CREATE TABLE IF NOT EXISTS table_stamps (
   players          TEXT NOT NULL DEFAULT '[]',  -- JSON array of seated usernames
   player_count     INTEGER NOT NULL DEFAULT 0,
   current_turn     TEXT,               -- markers.current_turn, or NULL
+  awaiting         TEXT,               -- JSON array: the phase's still-to-act usernames; '[]' = a declared phase with every submission in; NULL = no phase
   open_entry       TEXT,               -- JSON {seq, actor, actionCount}, or NULL
   pending_count    INTEGER NOT NULL DEFAULT 0,
   pending_version  INTEGER NOT NULL DEFAULT 0,

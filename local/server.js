@@ -224,6 +224,7 @@ const server = http.createServer(async (req, res) => {
           gmUsername: s.gmUsername,
           players: s.players,
           currentTurn: s.currentTurn,
+          awaiting: s.awaiting,
           openEntry: s.openEntry,
           pendingCount: s.pendingCount,
           lastActivityAt: s.lastActivityAt,
@@ -431,6 +432,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           verdict: result.verdict,
           pendingId: result.pendingId,
+          verdicts: result.verdicts,
           approvedEntrySeq: result.approvedEntrySeq,
           rejectedPendingId: result.rejectedPendingId,
           closedEntrySeq: result.closedEntrySeq,
