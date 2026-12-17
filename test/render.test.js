@@ -114,7 +114,7 @@ const {
   seatOfComponent, componentDisplayLabel, counterRowEl,
   isDieData, dieFaceLabel, dieFaceOf,
   scorecardEl, scorecardSum, scorecardSumText, scorecardCellNumber,
-  counterTileEl, seatSymbols, legendItems, turnPillText,
+  counterTileEl, seatSymbols, legendItems, turnPillText, statusText,
 } = await import('../web/render.js');
 
 // --- Image pieces ------------------------------------------------------------
@@ -1579,8 +1579,51 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
     ...tttSummary,
     pending: [{ actor: 'Tyler', status: 'pending', open: false }],
   };
-  assert(turnPillText(submittedSummary, 'Tyler') === 'Waiting for the GM',
+  assert(turnPillText(submittedSummary, 'Tyler') === '✕ Tyler — waiting for the GM',
     'my submitted turn waiting on the GM outranks the marker that still names me');
+  assert(turnPillText(submittedSummary, 'Muse') === '✕ Tyler — waiting for the GM',
+    'the GM, who sees the pending list, gets the same waiting pill');
+  // The opponent's summary is filtered by design: her pending list is
+  // EMPTY while Tyler's turn awaits — the wait reaches her pill from
+  // the shared bookkeeping instead (the public pending count plus the
+  // marker that still names the submitter).
+  const opponentSummary = { ...tttSummary, pending: [], pendingCount: 1 };
+  assert(turnPillText(opponentSummary, 'Janelle') === '✕ Tyler — waiting for the GM',
+    'the opponent sees the wait too — from pendingCount + the marker, not her (empty) pending list');
+  const opponentQuiet = { ...tttSummary, pending: [], pendingCount: 0 };
+  assert(turnPillText(opponentQuiet, 'Janelle') === '✕ Tyler to move',
+    'with nothing pending, the opponent\'s pill falls back to the marker');
+  const draftOnlySummary = {
+    ...tttSummary,
+    pending: [{ actor: 'Tyler', status: 'pending', open: true }],
+    pendingCount: 0,
+  };
+  assert(turnPillText(draftOnlySummary, 'Tyler') === '✕ Tyler to move',
+    'an open (unsubmitted) entry is not a wait — the marker still rules');
+  // A declared winner (the `winner` marker the GM sets through their
+  // own path when the game ends) outranks every turn shape, for
+  // every viewer: the pill reads as the result, and the status line
+  // carries it in the Table view's words.
+  const winnerSummary = { ...tttSummary, markers: { current_turn: null, winner: 'Tyler' } };
+  assert(turnPillText(winnerSummary, 'Tyler') === '🏆 Tyler wins',
+    'a declared winner: the pill reads as the result');
+  assert(turnPillText(winnerSummary, 'Janelle') === '🏆 Tyler wins',
+    'a declared winner: the opponent\'s pill reads the same result');
+  const winnerMidTurn = { ...tttSummary, markers: { current_turn: 'Janelle', winner: 'Tyler' } };
+  assert(turnPillText(winnerMidTurn, 'Janelle') === '🏆 Tyler wins',
+    'the winner outranks a turn marker that was never cleared');
+  const winnerStatus = statusText(
+    { ...winnerSummary, ledger: { openEntry: null, actionCount: 587, entryCount: 260 } },
+    'Janelle'
+  );
+  assert(winnerStatus.includes('🏆 Game over — Tyler wins'),
+    'the status line carries the result — "Game over — Tyler wins"');
+  const quietStatus = statusText(
+    { ...tttSummary, markers: {}, ledger: { openEntry: null, actionCount: 3, entryCount: 1 } },
+    'Tyler'
+  );
+  assert(!quietStatus.includes('Game over'),
+    'no winner declared, no game-over wording in the status line');
   const tile = counterTileEl(
     { kind: 'counter', id: 'tp', label: 'P1 Prestige', seat: 'P1', value: 12 },
     { seats: [{ id: 'P1', label: 'Player 1', username: 'Tyler' }] },

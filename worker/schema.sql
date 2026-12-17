@@ -38,6 +38,26 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   created_at  INTEGER NOT NULL         -- epoch ms
 );
 
+-- Push subscriptions (Phase 2, 16 Dec 2026): USER-level, keyed by the
+-- endpoint (one per browser/profile). A push subscription is
+-- anonymous, so the client registers it under the username it plays
+-- as; several rows can share a username (phone, tablet) and all
+-- receive that user's pings. There is deliberately NO table binding
+-- here — which table an event belongs to comes from the event; the
+-- server looks up the recipient username's rows at send time.
+-- Turning notifications off deletes the row (and unsubscribes in the
+-- browser); dead endpoints (404/410 from the push service) are
+-- pruned at send time.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint    TEXT PRIMARY KEY,        -- the push service endpoint URL
+  username    TEXT NOT NULL,           -- the player this device plays as
+  p256dh      TEXT NOT NULL,           -- subscription encryption public key (base64url)
+  auth        TEXT NOT NULL,           -- subscription auth secret (base64url)
+  created_at  INTEGER NOT NULL         -- epoch ms
+);
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_username
+  ON push_subscriptions (username);
+
 -- Table stamps (15 Dec 2026): one row per table carrying ONLY public
 -- metadata — the table's version (event_count), activity time, pending
 -- count/version, GM facts, whose turn it is, who is seated, and (since

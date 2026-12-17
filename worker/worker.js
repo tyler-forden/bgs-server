@@ -39,6 +39,7 @@
 
 import { TableObject } from './table-object.js';
 import { hashToken, generateToken, bearerToken, pinActor } from '../shared/auth.js';
+import { VAPID_PUBLIC_KEY } from '../shared/push.js';
 import { stampFromSummary } from '../shared/engine.js';
 import ticTacToe from '../setups/tic-tac-toe.json';
 import splendor from '../setups/splendor.json';
@@ -196,6 +197,50 @@ export default {
       return json(201, { username, token });
     }
 
+    // --- Push notifications (Phase 2, 16 Dec 2026) -------------------------
+    // Subscriptions are USER-level (see shared/push.js): the client
+    // registers its anonymous push subscription under the username it
+    // plays as. No table binding is stored — send selection happens
+    // in the table's Durable Object at the moment play passes.
+    if (request.method === 'GET' && url.pathname === '/api/push/vapid-public-key') {
+      return json(200, { publicKey: env.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY });
+    }
+    if (request.method === 'POST' && url.pathname === '/api/push/subscribe') {
+      if (!env.DB) return json(503, { error: 'subscription store (D1) is not available' });
+      const body = await request.json().catch(() => ({}));
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      const sub = body.subscription || {};
+      const endpoint = typeof sub.endpoint === 'string' ? sub.endpoint : '';
+      const p256dh = sub.keys && typeof sub.keys.p256dh === 'string' ? sub.keys.p256dh : '';
+      const auth = sub.keys && typeof sub.keys.auth === 'string' ? sub.keys.auth : '';
+      if (!username || !endpoint || !p256dh || !auth) {
+        return json(400, { error: 'provide a "username" and a push "subscription" (endpoint + keys)' });
+      }
+      await env.DB.prepare(
+        'INSERT INTO push_subscriptions (endpoint, username, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?) ' +
+          'ON CONFLICT(endpoint) DO UPDATE SET username = excluded.username, p256dh = excluded.p256dh, ' +
+          'auth = excluded.auth, created_at = excluded.created_at'
+      )
+        .bind(endpoint, username, p256dh, auth, Date.now())
+        .run();
+      return json(201, { username, endpoint });
+    }
+    if (request.method === 'DELETE' && url.pathname === '/api/push/subscribe') {
+      if (!env.DB) return json(503, { error: 'subscription store (D1) is not available' });
+      const body = await request.json().catch(() => ({}));
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
+      if (!username || !endpoint) {
+        return json(400, { error: 'provide a "username" and an "endpoint"' });
+      }
+      // Scoped to the username: a device can only remove its own
+      // registration, never another player's.
+      await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND username = ?')
+        .bind(endpoint, username)
+        .run();
+      return json(200, { deleted: true });
+    }
+
     const presented = bearerToken(request.headers);
     const authUser = presented ? await authUserFor(request, env) : null;
     if (presented && !authUser) return json(401, { error: 'unknown or revoked API token' });
@@ -332,6 +377,16 @@ export default {
     // never woken. On any mismatch (or no stamp), ONE object call
     // returns state + ledger delta + pending + new actions, and the
     // Worker's copy of the stamp is repaired from that response.
+    //
+    // ?wait=<seconds> (16 Dec 2026) asks for TRUE long polling: with a
+    // version that already differs, the answer is today's immediate
+    // delta, unchanged; with a MATCHING version, the no-change answer
+    // is not sent at once — the request is handed to the table's
+    // object, which holds it until the table next changes (the reply
+    // is then the ordinary changed-sync payload for this reader) or
+    // the wait elapses (the reply is the same {changed:false}). The
+    // wait is clamped to 1–25 seconds; absent or 0 keeps today's
+    // behaviour exactly.
     const syncMatch = url.pathname.match(/^\/api\/tables\/([^/]+)\/sync$/);
     if (request.method === 'GET' && syncMatch) {
       const tableId = syncMatch[1];
@@ -344,6 +399,12 @@ export default {
       const since = sinceRaw === null ? NaN : Number(sinceRaw);
       const pvRaw = url.searchParams.get('pv');
       const pv = pvRaw === null ? null : Number(pvRaw);
+      const waitRaw = url.searchParams.get('wait');
+      const waitNum = waitRaw === null ? 0 : Number(waitRaw);
+      const wait =
+        Number.isFinite(waitNum) && waitNum > 0
+          ? Math.min(25, Math.max(1, Math.floor(waitNum)))
+          : 0;
       if (env.DB && Number.isFinite(since) && since >= 0) {
         const stamp = await env.DB.prepare('SELECT * FROM table_stamps WHERE table_id = ?')
           .bind(tableId)
@@ -354,6 +415,37 @@ export default {
           stamp.event_count === since &&
           (pv === null || stamp.pending_version === pv)
         ) {
+          if (wait > 0) {
+            // Long poll: the object holds the request (its /sync-wait
+            // route re-checks the version against the runtime, so a
+            // change that landed after this stamp read still answers
+            // at once). A woken reply carries the new state — repair
+            // the stamp from it, exactly as the changed path below
+            // does. A 404 means the object still runs pre-long-poll
+            // code (object code rolls out as instances reload after a
+            // deploy): fall through to the no-change answer this
+            // stamp already justifies, and the reader's next poll
+            // retries the hold.
+            const stub = env.TABLE.getByName(tableId);
+            const headers = { 'content-type': 'application/json' };
+            if (authUser) headers['x-bgs-auth-user'] = authUser;
+            const target = new URL('https://table/sync-wait');
+            target.searchParams.set('table', tableId);
+            target.searchParams.set('since', String(since));
+            if (pv !== null) target.searchParams.set('pv', String(pv));
+            target.searchParams.set('wait', String(wait));
+            if (pinned.username) target.searchParams.set('as', pinned.username);
+            const held = await stub.fetch(target.toString(), { method: 'GET', headers });
+            if (held.status !== 404) {
+              if (held.ok && env.DB) {
+                const body = await held.clone().json().catch(() => null);
+                if (body && body.state) {
+                  await upsertStamp(env, stampRowFromSummary(body.state, body.pendingVersion)).catch(() => {});
+                }
+              }
+              return held;
+            }
+          }
           return json(200, {
             changed: false,
             eventCount: stamp.event_count,
@@ -424,7 +516,7 @@ export default {
       return res;
     }
 
-    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|undo|roll))?$/);
+    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|chat|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|undo|roll))?$/);
     if (m) {
       const [, tableId, , sub] = m;
       const stub = env.TABLE.getByName(tableId);

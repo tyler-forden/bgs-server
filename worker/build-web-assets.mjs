@@ -19,6 +19,7 @@
 // hand — edit shared/engine.js and re-run this script.
 
 import { copyFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -43,7 +44,26 @@ const files = walk(webDir).sort();
 const assets = {};
 for (const file of files) {
   const key = '/' + relative(webDir, file).split('\\').join('/');
-  assets[key] = readFileSync(file, 'utf8');
+  // Binary files (the PWA icons) cannot ride as UTF-8 text — they are
+  // stored base64 with a marker prefix, and the deploy entry decodes
+  // them back to bytes when serving (see worker/deploy-entry.js).
+  if (key.endsWith('.png')) {
+    assets[key] = 'base64:' + readFileSync(file).toString('base64');
+  } else {
+    assets[key] = readFileSync(file, 'utf8');
+  }
+}
+
+// The service worker's cache name carries a build stamp: a hash of
+// everything else in the manifest, so any deploy that changes the
+// shell gives the worker a new cache (and the worker file itself
+// changes, which is what makes the browser pick the update up).
+if (assets['/sw.js']) {
+  const stamp = createHash('sha256')
+    .update(JSON.stringify({ ...assets, '/sw.js': '' }))
+    .digest('hex')
+    .slice(0, 12);
+  assets['/sw.js'] = assets['/sw.js'].replaceAll('__BGS_BUILD__', stamp);
 }
 
 if (!Object.prototype.hasOwnProperty.call(assets, '/index.html')) {

@@ -24,7 +24,8 @@ function assert(cond, msg) {
   }
 }
 
-const { createBoardEnv } = await import('../web/boardenv.js');
+const { createBoardEnv, WHEEL_ZOOM_STEP, BUTTON_ZOOM_STEP, PINCH_ZOOM_EXPONENT } =
+  await import('../web/boardenv.js');
 
 function fakeVp(w, h) {
   return {
@@ -50,8 +51,8 @@ const board = { kind: 'board', id: 'b1', label: 'B', width: 10, height: 8 }; // 
   assert(surface.style.transform === 'translate(12.5px, 0px) scale(0.78125)',
     'mount applies the fitted transform to the surface');
   env.zoomIn('b1');
-  assert(Math.abs(env.boardTransform('b1').scale - 0.78125 * 1.25) < 1e-9,
-    'zoomIn scales around the viewport centre by 1.25');
+  assert(Math.abs(env.boardTransform('b1').scale - 0.78125 * BUTTON_ZOOM_STEP) < 1e-9,
+    'zoomIn scales around the viewport centre by the button step');
   env.zoomFit('b1');
   assert(Math.abs(env.boardTransform('b1').scale - 0.78125) < 1e-9,
     'zoomFit refits the board in place');
@@ -62,6 +63,31 @@ const board = { kind: 'board', id: 'b1', label: 'B', width: 10, height: 8 }; // 
   const t2 = env.boardTransform('b1');
   assert(t2.scale === 1 && t2.tx === 0 && t2.ty === 0,
     'reset clears the per-board state (a fresh table starts unfitted)');
+}
+
+{
+  // Zoom responsiveness (Tyler, 16 Dec 2026): every gesture moves at
+  // half its old logarithmic rate — the wheel step is √1.12, the
+  // button step √1.25, and a pinch applies the square root of the
+  // spread ratio. The range clamps are untouched.
+  assert(Math.abs(WHEEL_ZOOM_STEP - Math.sqrt(1.12)) < 0.01 &&
+    Math.abs(BUTTON_ZOOM_STEP - Math.sqrt(1.25)) < 0.01 && PINCH_ZOOM_EXPONENT === 0.5,
+    'the zoom rates are the square roots of the old ones (half the logarithmic rate)');
+  const env = createBoardEnv();
+  const vp = fakeVp(400, 300);
+  env.mount(vp, fakeSurface(), board);
+  const fitted = env.boardTransform('b1').scale;
+  vp.listeners.wheel[0]({ deltaY: -100, clientX: 200, clientY: 150, preventDefault() {} });
+  assert(Math.abs(env.boardTransform('b1').scale - fitted * WHEEL_ZOOM_STEP) < 1e-9,
+    'one wheel notch zooms by the (halved) wheel step');
+  const evFor = (pointerId, x, y) => ({
+    pointerId, clientX: x, clientY: y, target: { closest: () => null },
+  });
+  vp.listeners.pointerdown[0](evFor(1, 100, 100));
+  vp.listeners.pointerdown[0](evFor(2, 200, 100)); // spread 100
+  vp.listeners.pointermove[0](evFor(2, 300, 100)); // spread 200 — doubled
+  assert(Math.abs(env.boardTransform('b1').scale - fitted * WHEEL_ZOOM_STEP * Math.SQRT2) < 1e-9,
+    'a pinch that doubles the finger spread zooms by √2, not 2 — the halved pinch rate');
 }
 
 {

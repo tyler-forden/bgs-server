@@ -103,7 +103,13 @@ try {
     return found;
   };
   await h.until(() => pieceIn(slotId, refill.id), 'the table renders for Matt');
-  const replayBtn = h.document.querySelector('#replay-turn');
+  // The replay control is the floating cluster's rewind arrow now
+  // (it left the sheet's Table view in the sheet restructure).
+  const replayBtn = h.findAll((n) => n.id === 'float-replay-turn')[0];
+  assert(!!replayBtn && replayBtn.textContent === '↺',
+    'the rewind arrow rides in the floating cluster');
+  assert(h.findAll((n) => n.id === 'replay-turn').length === 0,
+    'no Replay button remains in the sheet');
   assert(replayBtn.disabled === false, 'Replay last turn is enabled for any viewer');
 
   const sig = () => `${!!pieceIn(cardsZone, card.id)}:${!!pieceIn(slotId, refill.id)}`;

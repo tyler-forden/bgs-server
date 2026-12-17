@@ -4,7 +4,7 @@
 // Tyler's redesign (16 Dec 2026): a slim header (game name + turn
 // pill), the canvas filling the screen, the turn actions floating on
 // the canvas with the zoom controls, chat as a bottom bar that pops
-// a sheet up over the canvas (Table / Chat / Ledger), and Splendor's
+// a sheet up over the canvas (Admin / Table / Log), and Splendor's
 // prestige counters riding on the board as tiles instead of living
 // in a panel. This suite pins the wired behaviour: the pill's text
 // across a submit, the tiles' presence (and the panel block's
@@ -95,10 +95,17 @@ try {
     const l = await apiRaw(base, 'GET', `/api/tables/${tableId}/ledger?as=Tyler`);
     return (l.pending || []).length === 1 ? l.pending[0] : null;
   }, 'the turn is pending');
-  await h.until(() => $('#turn-pill').textContent === 'Waiting for the GM',
-    'after submitting, the pill reads Waiting for the GM');
+  await h.until(() => $('#turn-pill').textContent === 'Tyler — waiting for the GM',
+    'after submitting, the pill names the submitter waiting on the GM');
   assert(floatBtn('float-draft-undo').disabled === true && floatSubmit.disabled === true,
     'once the draft is submitted, the cluster\'s draft controls and Submit disable');
+  const floatReplay = floatBtn('float-replay-turn');
+  assert(!!floatReplay && inViewport(floatReplay) && floatReplay.textContent === '↺',
+    'the replay rewind rides in the floating cluster on the canvas');
+  assert(floatReplay.disabled === true,
+    'with no completed turn to replay yet, the rewind is disabled');
+  assert(h.findAll((n) => n.id === 'replay-turn').length === 0,
+    'the sheet no longer carries a Replay button — it moved to the canvas');
 
   // --- Chat bar + sheet -----------------------------------------------------
   const chatInput = $('#chat-text');
@@ -110,17 +117,21 @@ try {
     'the chat bar\'s line is the message just posted');
   assert($('#sheet').hidden === true, 'the sheet starts closed');
   h.click($('#chat-bar-open'));
-  assert($('#sheet').hidden === false && $('#sheet-chat-view').hidden === false &&
+  assert($('#sheet').hidden === false && $('#sheet-log-view').hidden === false &&
     $('#sheet-table-view').hidden === true,
-    'tapping the chat bar pops the sheet up on the Chat view');
-  const chatLedgerText = $('#chat-ledger').textContent;
-  assert(chatLedgerText.includes('nice move'), 'the Chat view carries the message');
+    'tapping the chat bar pops the sheet up on the Log view');
+  assert($('#ledger').textContent.includes('nice move'),
+    'the Log stream carries the message — chat and ledger in one list');
   h.click($('#sheet-tab-table'));
-  assert($('#sheet-table-view').hidden === false && $('#sheet-chat-view').hidden === true,
+  assert($('#sheet-table-view').hidden === false && $('#sheet-log-view').hidden === true,
     'the Table tab swaps the sheet to the table view');
-  h.click($('#sheet-tab-ledger'));
-  assert($('#sheet-ledger-view').hidden === false && $('#sheet-table-view').hidden === true,
-    'the Ledger tab swaps the sheet to the ledger view');
+  h.click($('#sheet-tab-admin'));
+  assert($('#sheet-admin-view').hidden === false && $('#sheet-table-view').hidden === true &&
+    $('#gm-block').hidden === false && $('#admin-empty').hidden === true,
+    'the Admin tab swaps the sheet to the admin view, holding the Game master tools on a GM table');
+  h.click($('#sheet-tab-log'));
+  assert($('#sheet-log-view').hidden === false && $('#sheet-admin-view').hidden === true,
+    'the Log tab swaps the sheet back to the log view');
   h.click($('#sheet-close'));
   assert($('#sheet').hidden === true, 'the close control drops the sheet');
   h.click($('#chat-bar-table'));

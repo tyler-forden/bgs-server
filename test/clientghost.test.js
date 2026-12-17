@@ -100,8 +100,13 @@ try {
     }, 'the turn is pending');
   };
 
+  // The replay control is the floating cluster's rewind arrow (it
+  // left the sheet in the sheet restructure) — found in the tree,
+  // since the page creates it.
+  const replayBtn = () => h.findAll((n) => n.id === 'float-replay-turn')[0] || null;
+
   await h.until(() => slotOf('p1-gems-emerald'), 'the Splendor board renders');
-  assert(h.document.querySelector('#replay-turn').disabled === true,
+  assert(replayBtn() && replayBtn().disabled === true,
     'with no completed turn yet, Replay last turn is disabled');
 
   // --- Turn 1: a pool-to-pool take and two reserves; all public on approval.
@@ -140,16 +145,16 @@ try {
   // approval — the re-enabled Replay button does (it needs the
   // completed entry, and the same sync clears the pending list).
   await h.until(
-    () => h.document.querySelector('#replay-turn').disabled === false,
+    () => replayBtn() && replayBtn().disabled === false,
     'the client takes the approval (Replay last turn enabled)'
   );
-  assert(h.document.querySelector('#replay-turn').disabled === false,
+  assert(replayBtn().disabled === false,
     'with a completed turn on the table, Replay last turn is enabled');
   h.click(pieceIn('p1-reserved', cardAId));
   await h.settle(120);
   h.click(zoneOf(cardsZone));
   await h.settle(250);
-  assert(h.document.querySelector('#replay-turn').disabled === true,
+  assert(replayBtn().disabled === true,
     'Replay last turn is disabled while a draft is active');
   h.click(pieceIn('p1-reserved', cardBId));
   await h.settle(120);

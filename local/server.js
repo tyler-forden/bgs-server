@@ -20,6 +20,7 @@ import {
   validateSetup,
   createRuntime,
   appendAction,
+  postChat,
   submitTurnBatch,
   endTurn,
   approveTurn,
@@ -40,6 +41,17 @@ import {
   redactAction,
 } from '../shared/engine.js';
 import { hashToken, generateToken, bearerToken, pinActor } from '../shared/auth.js';
+import {
+  VAPID_PUBLIC_KEY,
+  rulingPushTarget,
+  endTurnPushTarget,
+  gameStartPushTarget,
+  phasePushTargets,
+  newlyAwaitingPlayers,
+  turnPassPayload,
+  rejectionPayload,
+  deliverPush,
+} from '../shared/push.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.join(here, '..');
@@ -59,6 +71,28 @@ const tables = new Map();
 // (the backfill), never treated as a missing table.
 const stamps = new Map();
 
+// Long-poll waiters (the local mirror of the Durable Object's
+// /sync-wait holds): tableId -> a set of { since, pv, resolve, timer }
+// registered by sync reads whose version matched and which asked to
+// wait. refreshStamp settles a waiter the moment a mutation moves the
+// table past the version it holds; the waiter's own timer settles it
+// as a no-change answer when the wait elapses.
+const syncWaiters = new Map();
+
+function settleSyncWaiters(tableId) {
+  const set = syncWaiters.get(tableId);
+  if (!set || set.size === 0) return;
+  const stamp = stamps.get(tableId);
+  if (!stamp) return;
+  for (const w of [...set]) {
+    if (stamp.eventCount !== w.since || (w.pv !== null && stamp.pendingVersion !== w.pv)) {
+      set.delete(w);
+      clearTimeout(w.timer);
+      w.resolve(true);
+    }
+  }
+}
+
 function refreshStamp(tableId) {
   const t = tables.get(tableId);
   if (!t) {
@@ -66,6 +100,7 @@ function refreshStamp(tableId) {
     return;
   }
   stamps.set(tableId, stampFromSummary(summarize(t.runtime), t.runtime.pendingVersion));
+  settleSyncWaiters(tableId);
 }
 
 function stampFor(tableId) {
@@ -100,6 +135,47 @@ function syncPayload(runtime, since, asUser) {
 // plaintext token exists only in the issuance response.
 const tokenHashes = new Map();
 const tokenByUser = new Map();
+
+// Push subscriptions (Phase 2): the in-memory mirror of the Worker's
+// D1 push_subscriptions — endpoint -> {endpoint, username, p256dh,
+// auth, createdAt}. USER-level: no table binding. Sends use the
+// VAPID keys from the environment (BGS_VAPID_PRIVATE_KEY /
+// BGS_VAPID_PUBLIC_KEY) so tests can point them at a capture server;
+// unset, delivery is a no-op.
+const pushSubs = new Map();
+const pushStore = {
+  async listFor(username) {
+    return [...pushSubs.values()].filter((s) => s.username === username);
+  },
+  async remove(endpoint) {
+    pushSubs.delete(endpoint);
+  },
+};
+const pushEnv = {
+  VAPID_PRIVATE_KEY: process.env.BGS_VAPID_PRIVATE_KEY || null,
+  VAPID_PUBLIC_KEY: process.env.BGS_VAPID_PUBLIC_KEY || null,
+};
+function notifyLocal(runtime, target, kind, actor) {
+  if (!target) return;
+  const payload = turnPassPayload({
+    kind,
+    setupName: runtime.state ? runtime.state.setupName : null,
+    tableId: runtime.state ? runtime.state.tableId : null,
+    username: target,
+    actor,
+  });
+  deliverPush({ store: pushStore, env: pushEnv, username: target, payload }).catch(() => {});
+}
+function notifyLocalRejection(runtime, target, reason) {
+  if (!target) return;
+  const payload = rejectionPayload({
+    setupName: runtime.state ? runtime.state.setupName : null,
+    tableId: runtime.state ? runtime.state.tableId : null,
+    username: target,
+    reason,
+  });
+  deliverPush({ store: pushStore, env: pushEnv, username: target, payload }).catch(() => {});
+}
 
 async function authUserFor(req) {
   const token = bearerToken(req.headers);
@@ -154,6 +230,8 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
 };
 
 async function serveStatic(req, res, url) {
@@ -206,6 +284,35 @@ const server = http.createServer(async (req, res) => {
       tokenHashes.set(hash, username);
       tokenByUser.set(username, hash);
       return sendJson(res, 201, { username, token });
+    }
+
+    // --- Push subscriptions (Phase 2) — mirrors the Worker routes -----------
+    if (req.method === 'GET' && url.pathname === '/api/push/vapid-public-key') {
+      return sendJson(res, 200, { publicKey: pushEnv.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/push/subscribe') {
+      const body = await readJsonBody(req);
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      const sub = body.subscription || {};
+      const endpoint = typeof sub.endpoint === 'string' ? sub.endpoint : '';
+      const p256dh = sub.keys && typeof sub.keys.p256dh === 'string' ? sub.keys.p256dh : '';
+      const auth = sub.keys && typeof sub.keys.auth === 'string' ? sub.keys.auth : '';
+      if (!username || !endpoint || !p256dh || !auth) {
+        return sendJson(res, 400, { error: 'provide a "username" and a push "subscription" (endpoint + keys)' });
+      }
+      pushSubs.set(endpoint, { endpoint, username, p256dh, auth, createdAt: Date.now() });
+      return sendJson(res, 201, { username, endpoint });
+    }
+    if (req.method === 'DELETE' && url.pathname === '/api/push/subscribe') {
+      const body = await readJsonBody(req);
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
+      if (!username || !endpoint) {
+        return sendJson(res, 400, { error: 'provide a "username" and an "endpoint"' });
+      }
+      const row = pushSubs.get(endpoint);
+      if (row && row.username === username) pushSubs.delete(endpoint);
+      return sendJson(res, 200, { deleted: true });
     }
 
     // --- GET /api/tables — table directory (summaries, for the GM CLI) -------
@@ -262,7 +369,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, { tableId });
     }
 
-    const tableMatch = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|sync|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|undo|roll))?$/);
+    const tableMatch = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|sync|chat|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|undo|roll))?$/);
     if (tableMatch) {
       const [, tableId, , sub] = tableMatch;
       const table = tables.get(tableId);
@@ -273,6 +380,16 @@ const server = http.createServer(async (req, res) => {
       // dropping it removes the directory row and every read at once;
       // a table that does not exist already 404'd above.
       if (req.method === 'DELETE' && !sub) {
+        // Release any held long-poll waiters first: they answer as a
+        // timed-out hold would, and their next poll meets the 404.
+        const heldSet = syncWaiters.get(tableId);
+        if (heldSet) {
+          for (const w of [...heldSet]) {
+            clearTimeout(w.timer);
+            w.resolve(false);
+          }
+          syncWaiters.delete(tableId);
+        }
         tables.delete(tableId);
         stamps.delete(tableId);
         return sendJson(res, 200, { deleted: tableId });
@@ -294,6 +411,14 @@ const server = http.createServer(async (req, res) => {
       // answers the no-change case (a submission moves only the pending
       // version, so both counters must match); anything else returns
       // the combined payload (see syncPayload above).
+      // ?wait=<seconds> asks for TRUE long polling (the mirror of the
+      // Worker's /sync-wait hold): with a matching version the
+      // no-change answer is held until a mutation moves the table past
+      // the held version (the reply is then the combined payload) or
+      // the wait elapses (the reply is the same {changed:false}). The
+      // wait is clamped to 1–25 seconds; absent or 0 is today's
+      // behaviour exactly. A differing version answers at once, held
+      // or not.
       if (req.method === 'GET' && sub === 'sync') {
         const pinnedSync = pinActor(authUser, url.searchParams.get('user') ?? url.searchParams.get('as'));
         if (!pinnedSync.ok) return sendJson(res, 403, { error: pinnedSync.error });
@@ -301,6 +426,12 @@ const server = http.createServer(async (req, res) => {
         const since = sinceRaw === null ? NaN : Number(sinceRaw);
         const pvRaw = url.searchParams.get('pv');
         const pv = pvRaw === null ? null : Number(pvRaw);
+        const waitRaw = url.searchParams.get('wait');
+        const waitNum = waitRaw === null ? 0 : Number(waitRaw);
+        const wait =
+          Number.isFinite(waitNum) && waitNum > 0
+            ? Math.min(25, Math.max(1, Math.floor(waitNum)))
+            : 0;
         const stamp = stampFor(tableId);
         if (
           stamp &&
@@ -309,6 +440,26 @@ const server = http.createServer(async (req, res) => {
           stamp.eventCount === since &&
           (pv === null || stamp.pendingVersion === pv)
         ) {
+          if (wait > 0) {
+            const changed = await new Promise((resolve) => {
+              const w = { since, pv, resolve, timer: null };
+              w.timer = setTimeout(() => {
+                const set = syncWaiters.get(tableId);
+                if (set) set.delete(w);
+                resolve(false);
+              }, wait * 1000);
+              if (!syncWaiters.has(tableId)) syncWaiters.set(tableId, new Set());
+              syncWaiters.get(tableId).add(w);
+            });
+            if (!changed) {
+              return sendJson(res, 200, {
+                changed: false,
+                eventCount: stamp.eventCount,
+                pendingVersion: stamp.pendingVersion,
+              });
+            }
+            return sendJson(res, 200, syncPayload(runtime, since, pinnedSync.username));
+          }
           return sendJson(res, 200, {
             changed: false,
             eventCount: stamp.eventCount,
@@ -344,15 +495,61 @@ const server = http.createServer(async (req, res) => {
         const pinned = pinActor(authUser, body.actor);
         if (!pinned.ok) return sendJson(res, 403, { error: pinned.error });
         body.actor = pinned.username;
+        // Push (Phase 2): a game start — the GM's first
+        // current_turn marker on a fresh GM table — pings the
+        // player who moves first. Decided BEFORE the append, from
+        // the turn marker and the ledger as they stand.
+        const startTarget = gameStartPushTarget({
+          gmMode: runtime.config.gm,
+          gmUsername: runtime.config.gmUsername,
+          type: body.type,
+          payload: body.payload,
+          turnBefore: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+          entries: runtime.entries,
+        });
+        // Push: a phase declaration (marker_set of `awaiting`)
+        // pings every player it newly names — decided from the
+        // marker as it stands BEFORE the append.
+        const phaseTargets = phasePushTargets({
+          gmMode: runtime.config.gm,
+          gmUsername: runtime.config.gmUsername,
+          type: body.type,
+          payload: body.payload,
+          awaitingBefore: runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null,
+        });
         const result = appendAction(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
         if (!result.duplicate) refreshStamp(tableId);
+        if (!result.duplicate) notifyLocal(runtime, startTarget, 'start', body.actor);
+        if (!result.duplicate) {
+          for (const t of phaseTargets) notifyLocal(runtime, t, 'phase', body.actor);
+        }
         return sendJson(res, 200, {
           seq: result.seq,
           entrySeq: result.entrySeq,
           duplicate: !!result.duplicate,
           pending: !!result.pending,
           pendingId: result.pendingId || null,
+        });
+      }
+      // --- POST /api/tables/:id/chat — post a chat message --------------------
+      // Chat is its own operation, not an event: appendAction refuses
+      // chat_posted on the events route (a message never folds into an
+      // open turn, and a post is never refused by turn checks).
+      // postChat appends a standalone closed entry; refreshStamp moves
+      // the stamp's eventCount, which wakes every long poll.
+      if (req.method === 'POST' && sub === 'chat') {
+        const body = await readJsonBody(req);
+        const pinned = pinActor(authUser, body.actor);
+        if (!pinned.ok) return sendJson(res, 403, { error: pinned.error });
+        if (pinned.username) body.actor = pinned.username;
+        const result = postChat(runtime, body);
+        if (!result.ok) return sendJson(res, 400, { error: result.error });
+        if (!result.duplicate) refreshStamp(tableId);
+        return sendJson(res, 200, {
+          seq: result.seq,
+          entrySeq: result.entrySeq,
+          duplicate: !!result.duplicate,
         });
       }
       // --- POST /api/tables/:id/submit-turn — a player's whole turn, at once -
@@ -379,6 +576,13 @@ const server = http.createServer(async (req, res) => {
         const result = endTurn(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
         if (!result.duplicate) refreshStamp(tableId);
+        if (!result.duplicate && (result.closedEntrySeq != null || result.closedPendingId != null)) {
+          notifyLocal(runtime, endTurnPushTarget({
+            gmMode: runtime.config.gm,
+            actor: body.actor,
+            currentTurn: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+          }), 'turn', body.actor);
+        }
         return sendJson(res, 200, {
           closedEntrySeq: result.closedEntrySeq,
           closedPendingId: result.closedPendingId || null,
@@ -391,9 +595,15 @@ const server = http.createServer(async (req, res) => {
         const pinned = pinActor(authUser, body.actor);
         if (!pinned.ok) return sendJson(res, 403, { error: pinned.error });
         if (pinned.username) body.actor = pinned.username;
+        const turnBefore = runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null;
         const result = approveTurn(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
         refreshStamp(tableId);
+        notifyLocal(runtime, rulingPushTarget({
+          before: turnBefore,
+          after: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+          gmUsername: runtime.config.gmUsername,
+        }), 'ruling', body.actor);
         return sendJson(res, 200, {
           approvedEntrySeq: result.approvedEntrySeq,
           approvedPendingId: result.approvedPendingId,
@@ -409,6 +619,15 @@ const server = http.createServer(async (req, res) => {
         const result = rejectTurn(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
         refreshStamp(tableId);
+        // Push: the rejected turn's owner is pinged with the
+        // reason (the rejected entry carries both). A duplicate
+        // retry pings nobody twice.
+        if (!result.duplicate) {
+          const rejected = (runtime.pending || []).find((p) => p.id === result.rejectedPendingId);
+          if (rejected && rejected.actor) {
+            notifyLocalRejection(runtime, rejected.actor, rejected.rejection ? rejected.rejection.text : null);
+          }
+        }
         return sendJson(res, 200, { rejectedPendingId: result.rejectedPendingId, duplicate: !!result.duplicate });
       }
       // --- GET /api/tables/:id/gm-context — the single-trip ruling read -----
@@ -426,9 +645,41 @@ const server = http.createServer(async (req, res) => {
         const pinned = pinActor(authUser, body.actor);
         if (!pinned.ok) return sendJson(res, 403, { error: pinned.error });
         if (pinned.username) body.actor = pinned.username;
+        const turnBefore = runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null;
+        const awaitingBefore = runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null;
         const result = gmRule(runtime, body);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
         if (!result.duplicate) refreshStamp(tableId);
+        if (!result.duplicate) {
+          notifyLocal(runtime, rulingPushTarget({
+            before: turnBefore,
+            after: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+            gmUsername: runtime.config.gmUsername,
+          }), 'ruling', body.actor);
+          // Push: a phase the plan's bookkeeping declares pings
+          // every player it newly awaits (plan-level marker diff).
+          const phaseTargets = newlyAwaitingPlayers({
+            gmUsername: runtime.config.gmUsername,
+            before: awaitingBefore,
+            after: runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null,
+          });
+          for (const t of phaseTargets) notifyLocal(runtime, t, 'phase', body.actor);
+          // Push: every REJECTED verdict pings its turn's owner
+          // with the plan's reason for that turn.
+          const reasonByPending = new Map();
+          if (Array.isArray(body.verdicts)) {
+            for (const v of body.verdicts) {
+              if (v && v.pendingId) reasonByPending.set(v.pendingId, v.reason);
+            }
+          } else if (body.pendingId) {
+            reasonByPending.set(body.pendingId, body.reason);
+          }
+          for (const v of result.verdicts || []) {
+            if (v.verdict === 'reject' && v.actor) {
+              notifyLocalRejection(runtime, v.actor, reasonByPending.get(v.pendingId));
+            }
+          }
+        }
         return sendJson(res, 200, {
           verdict: result.verdict,
           pendingId: result.pendingId,

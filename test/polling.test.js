@@ -12,6 +12,8 @@ import {
   pollWaitMs,
   streakGrows,
   shouldPollOnReturn,
+  SYNC_STALE_MS,
+  syncWakeDecision,
   hasSubmittedTurnAwaiting,
   mergeLedgerEntries,
   endTurnToasts,
@@ -181,6 +183,28 @@ assert(RETURN_POLL_AFTER_MS === 3000, 'the return rule: a poll more than 3s old 
 assert(shouldPollOnReturn(10000, 0) === true, 'no poll yet: poll on return');
 assert(shouldPollOnReturn(10000, 7000) === true, 'last poll exactly 3s ago: poll on return');
 assert(shouldPollOnReturn(10000, 7001) === false, 'last poll under 3s ago: no extra poll on return');
+
+// --- waking the sync loop -----------------------------------------------------
+assert(SYNC_STALE_MS === 10000, 'the stale line for a sync request is 10s');
+assert(syncWakeDecision(20000, { inFlightSinceMs: 15000, lastSyncDoneMs: 0, eager: true }) === 'leave',
+  'a live request 5s old is genuinely in flight: a return leaves it alone');
+assert(syncWakeDecision(20000, { inFlightSinceMs: 10000, lastSyncDoneMs: 0, eager: true }) === 'leave',
+  'a request exactly at the stale line is still left alone');
+assert(syncWakeDecision(20001, { inFlightSinceMs: 10000, lastSyncDoneMs: 0, eager: true }) === 'restart',
+  'a request past the stale line is stalled: abort and re-issue');
+assert(syncWakeDecision(20001, { inFlightSinceMs: 10000, lastSyncDoneMs: 0, eager: false }) === 'restart',
+  'a tap restarts a stalled request too');
+assert(syncWakeDecision(20000, { inFlightSinceMs: null, lastSyncDoneMs: 0, eager: true }) === 'poll',
+  'no sync has ever completed: a return polls');
+assert(syncWakeDecision(20000, { inFlightSinceMs: null, lastSyncDoneMs: 16000, eager: true }) === 'poll',
+  'a return polls when the last completed sync is over 3s old');
+assert(syncWakeDecision(20000, { inFlightSinceMs: null, lastSyncDoneMs: 18000, eager: true }) === 'leave',
+  'a return leaves a loop whose last sync completed 2s ago');
+assert(syncWakeDecision(20000, { inFlightSinceMs: null, lastSyncDoneMs: 16000, eager: false }) === 'leave',
+  'a tap does NOT nudge a loop that is merely a few seconds quiet');
+assert(syncWakeDecision(20000, { inFlightSinceMs: null, lastSyncDoneMs: 9000, eager: false }) === 'poll',
+  'a tap nudges a loop whose last sync completed past the stale line');
+assert(syncWakeDecision(20000, null) === 'poll', 'no bookkeeping at all: poll');
 
 console.log(failures === 0 ? '\nPASS' : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

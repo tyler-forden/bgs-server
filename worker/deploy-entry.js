@@ -19,6 +19,8 @@ const CONTENT_TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
 };
 
 function contentTypeFor(path) {
@@ -35,7 +37,14 @@ export default {
     // 2026-12-14 regression: "/" fell through to the Worker's 404.)
     const assetPath = url.pathname === '/' ? '/index.html' : url.pathname;
     if (request.method === 'GET' && Object.prototype.hasOwnProperty.call(ASSETS, assetPath)) {
-      return new Response(ASSETS[assetPath], {
+      const stored = ASSETS[assetPath];
+      // Binary assets ride base64-marked (see build-web-assets.mjs);
+      // decode them back to bytes so e.g. the PWA icons serve as
+      // real PNGs, not as text.
+      const body = stored.startsWith('base64:')
+        ? Uint8Array.from(atob(stored.slice('base64:'.length)), (c) => c.charCodeAt(0))
+        : stored;
+      return new Response(body, {
         status: 200,
         headers: { 'content-type': contentTypeFor(assetPath) },
       });

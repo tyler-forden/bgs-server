@@ -38,6 +38,7 @@ import {
   createRuntime,
   restoreRuntime,
   appendAction,
+  postChat,
   submitTurnBatch,
   endTurn,
   approveTurn,
@@ -58,6 +59,17 @@ import {
   redactAction,
 } from '../shared/engine.js';
 import { pinActor } from '../shared/auth.js';
+import {
+  rulingPushTarget,
+  endTurnPushTarget,
+  gameStartPushTarget,
+  phasePushTargets,
+  newlyAwaitingPlayers,
+  turnPassPayload,
+  rejectionPayload,
+  deliverPush,
+  pushStoreForDb,
+} from '../shared/push.js';
 
 function json(status, obj) {
   return new Response(JSON.stringify(obj), {
@@ -72,6 +84,11 @@ export class TableObject {
     this.env = env;
     this.setup = null;
     this.runtime = null;
+    // Long-poll waiters (see the /sync-wait route): holds registered by
+    // sync readers whose version still matches, settled by persist()
+    // when a mutation moves the version, or by their own timeout.
+    // In-memory only — a waiter is a pending promise, never a record.
+    this.waiters = new Set();
   }
 
   async load() {
@@ -182,6 +199,63 @@ export class TableObject {
     // storage writes, so the stamp never claims a version the object
     // did not store.
     await this.writeStamp();
+    // …and wake any long-poll waiters this mutation moved past: their
+    // hold ends with the same changed-sync response a fresh read would
+    // now return for their version.
+    this.settleWaiters();
+  }
+
+  // The combined sync payload — the same shape and watermark rules as
+  // the /sync route has always served (see that route's note): `since`
+  // is the EVENTCOUNT of the state the reader holds, so the action
+  // watermark is since − 1; a missing/negative/ahead-of-table since
+  // means the FULL ledger. Redaction is the ordinary per-reader one,
+  // applied to every part. Shared by /sync, /sync-wait's immediate
+  // answer, and the persist() wake, so a held reader can never receive
+  // anything a plain sync read for the same user would not return.
+  syncBody(asUser, since) {
+    const runtime = this.runtime;
+    const current = runtime.state.eventCount;
+    const full = !Number.isFinite(since) || since < 0 || since > current;
+    const watermark = Number.isFinite(since) && since > 0 ? since - 1 : -1;
+    const actions = allActions(runtime);
+    return {
+      changed: true,
+      state: summarize(runtime, asUser),
+      entries: redactEntries(
+        runtime,
+        full ? runtime.entries : ledgerEntriesSince(runtime, watermark),
+        asUser
+      ),
+      pending: redactPending(runtime, visiblePending(runtime, asUser), asUser),
+      events: actions.filter((a) => a.seq > watermark).map((a) => redactAction(runtime, a, asUser)),
+      latest: actions.length - 1,
+      pendingVersion: runtime.pendingVersion,
+      fullLedger: full,
+    };
+  }
+
+  // A waiter is stale once the version it holds no longer matches the
+  // table's — the exact condition under which a plain sync read for it
+  // would answer changed:true (an eventCount move, or a pending-version
+  // move when it named one).
+  waiterStale(w) {
+    const rt = this.runtime;
+    return rt.state.eventCount !== w.since || (w.pv !== null && rt.pendingVersion !== w.pv);
+  }
+
+  // Settle every waiter whose version this moment has moved past, with
+  // the changed-sync response for ITS reader and version. Waiters whose
+  // version still matches keep waiting for their timeout.
+  settleWaiters() {
+    if (!this.runtime || this.waiters.size === 0) return;
+    for (const w of [...this.waiters]) {
+      if (this.waiterStale(w)) {
+        this.waiters.delete(w);
+        clearTimeout(w.timer);
+        w.resolve(json(200, this.syncBody(w.asUser, w.since)));
+      }
+    }
   }
 
   // Rewrite this table's row in the D1 `table_stamps` directory from the
@@ -228,6 +302,57 @@ export class TableObject {
     }
   }
 
+  // Push notifications (Phase 2): when play passes to a player, ping
+  // every device registered under their username. Fire-and-forget by
+  // design — a push must never fail or delay the move that triggered
+  // it, so the send rides waitUntil and swallows its own errors.
+  // Without a VAPID key configured, deliverPush is a no-op.
+  notifyTurnPassed(target, kind, actor) {
+    if (!target || !this.runtime) return;
+    try {
+      const payload = turnPassPayload({
+        kind,
+        setupName: this.runtime.state ? this.runtime.state.setupName : null,
+        tableId: this.runtime.state ? this.runtime.state.tableId : null,
+        username: target,
+        actor,
+      });
+      const send = deliverPush({
+        store: this.env.DB ? pushStoreForDb(this.env.DB) : null,
+        env: this.env,
+        username: target,
+        payload,
+      }).catch(() => {});
+      if (this.ctx && typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(send);
+    } catch {
+      // Deliberately swallowed — see the note above.
+    }
+  }
+
+  // Push: a REJECTED turn pings the player it belonged to, with
+  // the GM's reason — same fire-and-forget discipline as
+  // notifyTurnPassed.
+  notifyRejected(target, reason) {
+    if (!target || !this.runtime) return;
+    try {
+      const payload = rejectionPayload({
+        setupName: this.runtime.state ? this.runtime.state.setupName : null,
+        tableId: this.runtime.state ? this.runtime.state.tableId : null,
+        username: target,
+        reason,
+      });
+      const send = deliverPush({
+        store: this.env.DB ? pushStoreForDb(this.env.DB) : null,
+        env: this.env,
+        username: target,
+        payload,
+      }).catch(() => {});
+      if (this.ctx && typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(send);
+    } catch {
+      // Deliberately swallowed — see the note on notifyTurnPassed.
+    }
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const route = url.pathname; // '/init' | '/state' | '/events' | '/ledger' | '/end-turn' | '/undo'
@@ -254,6 +379,22 @@ export class TableObject {
     // checked the D1 directory row exists; it removes that row once
     // the wipe lands.
     if (route === '/delete' && request.method === 'POST') {
+      // Release any held long-poll waiters first: they answer as a
+      // timed-out hold would (no change at the version they hold), and
+      // their next poll meets the missing table properly.
+      if (this.runtime) {
+        for (const w of [...this.waiters]) {
+          clearTimeout(w.timer);
+          w.resolve(
+            json(200, {
+              changed: false,
+              eventCount: this.runtime.state.eventCount,
+              pendingVersion: this.runtime.pendingVersion,
+            })
+          );
+        }
+        this.waiters.clear();
+      }
       await this.ctx.storage.deleteAll();
       this.setup = null;
       this.runtime = null;
@@ -297,23 +438,46 @@ export class TableObject {
     if (route === '/sync' && request.method === 'GET') {
       const rawSince = url.searchParams.get('since');
       const since = rawSince === null ? NaN : Number(rawSince);
-      const current = runtime.state.eventCount;
-      const full = !Number.isFinite(since) || since < 0 || since > current;
-      const watermark = Number.isFinite(since) && since > 0 ? since - 1 : -1;
-      const actions = allActions(runtime);
-      return json(200, {
-        changed: true,
-        state: summarize(runtime, asUser),
-        entries: redactEntries(
-          runtime,
-          full ? runtime.entries : ledgerEntriesSince(runtime, watermark),
-          asUser
-        ),
-        pending: redactPending(runtime, visiblePending(runtime, asUser), asUser),
-        events: actions.filter((a) => a.seq > watermark).map((a) => redactAction(runtime, a, asUser)),
-        latest: actions.length - 1,
-        pendingVersion: runtime.pendingVersion,
-        fullLedger: full,
+      return json(200, this.syncBody(asUser, since));
+    }
+
+    // TRUE long poll (16 Dec 2026): worker.js forwards here ONLY when
+    // its D1 stamp check already matched the reader's version and the
+    // reader asked to wait (`wait` seconds, clamped 1–25 there and
+    // re-clamped here). The version is re-checked against the runtime
+    // first — a change can land between the Worker's stamp read and
+    // this call — and a stale version answers at once, exactly as
+    // /sync would. Otherwise the request is HELD: the handler awaits a
+    // promise that persist() settles the moment a mutation moves the
+    // table past the held version (the response is then the ordinary
+    // changed-sync payload for this reader), or that the wait's own
+    // timeout settles with {changed:false} at the current version.
+    // The hold touches no storage and runs no synchronous work, so the
+    // object keeps processing other requests while it waits — the
+    // submission that ends the hold is itself such a request.
+    if (route === '/sync-wait' && request.method === 'GET') {
+      const rawSince = url.searchParams.get('since');
+      const since = rawSince === null ? NaN : Number(rawSince);
+      const pvRaw = url.searchParams.get('pv');
+      const pv = pvRaw === null ? null : Number(pvRaw);
+      const waitRaw = Number(url.searchParams.get('wait'));
+      const wait = Number.isFinite(waitRaw) ? Math.min(25, Math.max(1, Math.floor(waitRaw))) : 1;
+      if (this.waiterStale({ since, pv })) {
+        return json(200, this.syncBody(asUser, since));
+      }
+      return await new Promise((resolve) => {
+        const w = { since, pv, asUser, resolve, timer: null };
+        w.timer = setTimeout(() => {
+          this.waiters.delete(w);
+          resolve(
+            json(200, {
+              changed: false,
+              eventCount: this.runtime.state.eventCount,
+              pendingVersion: this.runtime.pendingVersion,
+            })
+          );
+        }, wait * 1000);
+        this.waiters.add(w);
       });
     }
 
@@ -343,15 +507,66 @@ export class TableObject {
       const pinned = pinActor(authUser, body.actor);
       if (!pinned.ok) return json(403, { error: pinned.error });
       if (pinned.username) body.actor = pinned.username;
+      // Push (Phase 2): a game start — the GM's first current_turn
+      // marker on a fresh GM table (the auto-start's plain
+      // marker_set) — pings the player who moves first. Decided
+      // BEFORE the append, from the turn marker and the ledger as
+      // they stand; rulings pass play through their own routes and
+      // are not seen here.
+      const startTarget = gameStartPushTarget({
+        gmMode: runtime.config.gm,
+        gmUsername: runtime.config.gmUsername,
+        type: body.type,
+        payload: body.payload,
+        turnBefore: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+        entries: runtime.entries,
+      });
+      // Push: a phase declaration (marker_set of `awaiting`) pings
+      // every player it newly names — including a game that starts
+      // in a phase, whose declaration IS its start. Decided from
+      // the awaiting marker as it stands BEFORE the append.
+      const phaseTargets = phasePushTargets({
+        gmMode: runtime.config.gm,
+        gmUsername: runtime.config.gmUsername,
+        type: body.type,
+        payload: body.payload,
+        awaitingBefore: runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null,
+      });
       const result = appendAction(runtime, body);
       if (!result.ok) return json(400, { error: result.error });
       if (!result.duplicate) await this.persist();
+      if (!result.duplicate && startTarget) this.notifyTurnPassed(startTarget, 'start', body.actor);
+      if (!result.duplicate) {
+        for (const t of phaseTargets) this.notifyTurnPassed(t, 'phase', body.actor);
+      }
       return json(200, {
         seq: result.seq,
         entrySeq: result.entrySeq,
         duplicate: !!result.duplicate,
         pending: !!result.pending,
         pendingId: result.pendingId || null,
+      });
+    }
+
+    // Chat: a message is its own lightweight operation, deliberately
+    // NOT the events route — appendAction refuses chat_posted there,
+    // because a message must never fold into an open turn, and a post
+    // must never be refused by turn/stale-state checks that apply to
+    // game moves. postChat appends a standalone closed entry (no game
+    // state, no pending change); persist() then moves the stamp's
+    // eventCount, which is what wakes every long poll on the table.
+    if (route === '/chat' && request.method === 'POST') {
+      const body = await request.json();
+      const pinned = pinActor(authUser, body.actor);
+      if (!pinned.ok) return json(403, { error: pinned.error });
+      if (pinned.username) body.actor = pinned.username;
+      const result = postChat(runtime, body);
+      if (!result.ok) return json(400, { error: result.error });
+      if (!result.duplicate) await this.persist();
+      return json(200, {
+        seq: result.seq,
+        entrySeq: result.entrySeq,
+        duplicate: !!result.duplicate,
       });
     }
 
@@ -412,6 +627,15 @@ export class TableObject {
       if (!result.ok) return json(400, { error: result.error });
       if (!result.duplicate && (result.closedEntrySeq != null || result.closedPendingId != null)) {
         await this.persist();
+        // Push (Phase 2): on an OPEN table, play passing to another
+        // player pings them. GM tables never notify here — on them
+        // end-turn is a submission, and submissions never ping.
+        const target = endTurnPushTarget({
+          gmMode: runtime.config.gm,
+          actor: body.actor,
+          currentTurn: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+        });
+        if (target) this.notifyTurnPassed(target, 'turn', body.actor);
       }
       return json(200, {
         closedEntrySeq: result.closedEntrySeq,
@@ -425,9 +649,17 @@ export class TableObject {
       const pinned = pinActor(authUser, body.actor);
       if (!pinned.ok) return json(403, { error: pinned.error });
       if (pinned.username) body.actor = pinned.username;
+      const turnBefore = runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null;
       const result = approveTurn(runtime, body);
       if (!result.ok) return json(400, { error: result.error });
       await this.persist();
+      // Push (Phase 2): a ruling that passes play pings the player.
+      const target = rulingPushTarget({
+        before: turnBefore,
+        after: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+        gmUsername: runtime.config.gmUsername,
+      });
+      if (target) this.notifyTurnPassed(target, 'ruling', body.actor);
       return json(200, {
         approvedEntrySeq: result.approvedEntrySeq,
         approvedPendingId: result.approvedPendingId,
@@ -443,6 +675,15 @@ export class TableObject {
       const result = rejectTurn(runtime, body);
       if (!result.ok) return json(400, { error: result.error });
       await this.persist();
+      // Push: the rejected turn's owner is pinged with the reason
+      // (the rejected entry itself carries both, recorded by
+      // rejectTurn). A duplicate retry pings nobody twice.
+      if (!result.duplicate) {
+        const rejected = (runtime.pending || []).find((p) => p.id === result.rejectedPendingId);
+        if (rejected && rejected.actor) {
+          this.notifyRejected(rejected.actor, rejected.rejection ? rejected.rejection.text : null);
+        }
+      }
       return json(200, { rejectedPendingId: result.rejectedPendingId, duplicate: !!result.duplicate });
     }
 
@@ -460,9 +701,47 @@ export class TableObject {
       const pinned = pinActor(authUser, body.actor);
       if (!pinned.ok) return json(403, { error: pinned.error });
       if (pinned.username) body.actor = pinned.username;
+      const turnBefore = runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null;
+      const awaitingBefore = runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null;
       const result = gmRule(runtime, body);
       if (!result.ok) return json(400, { error: result.error });
       if (!result.duplicate) await this.persist();
+      // Push (Phase 2): a ruling that passes play pings the player.
+      if (!result.duplicate) {
+        const target = rulingPushTarget({
+          before: turnBefore,
+          after: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+          gmUsername: runtime.config.gmUsername,
+        });
+        if (target) this.notifyTurnPassed(target, 'ruling', body.actor);
+        // Push: a phase the plan's bookkeeping declares pings
+        // every player it newly awaits — the plan-level diff of
+        // the awaiting marker, the same rule the /events route
+        // applies to a standalone declaration.
+        const phaseTargets = newlyAwaitingPlayers({
+          gmUsername: runtime.config.gmUsername,
+          before: awaitingBefore,
+          after: runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null,
+        });
+        for (const t of phaseTargets) this.notifyTurnPassed(t, 'phase', body.actor);
+        // Push: every REJECTED verdict pings its turn's owner
+        // with the plan's reason for that turn (the single-verdict
+        // shape carries it at the top level; the list shape per
+        // verdict). Approvals never produce one.
+        const reasonByPending = new Map();
+        if (Array.isArray(body.verdicts)) {
+          for (const v of body.verdicts) {
+            if (v && v.pendingId) reasonByPending.set(v.pendingId, v.reason);
+          }
+        } else if (body.pendingId) {
+          reasonByPending.set(body.pendingId, body.reason);
+        }
+        for (const v of result.verdicts || []) {
+          if (v.verdict === 'reject' && v.actor) {
+            this.notifyRejected(v.actor, reasonByPending.get(v.pendingId));
+          }
+        }
+      }
       return json(200, {
         verdict: result.verdict,
         pendingId: result.pendingId,
