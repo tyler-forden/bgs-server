@@ -30,6 +30,13 @@ const outPath = join(appDir, 'worker', 'web-assets.js');
 copyFileSync(join(appDir, 'shared', 'engine.js'), join(webDir, 'engine.js'));
 console.log('refreshed web/engine.js from shared/engine.js');
 
+// The same copy rule for the setup editor's locked-field guard: the
+// editor page (web/editor.js) judges a draft with the very module the
+// servers enforce (shared/setup-diff.js), so the UI's answer can never
+// drift from the save endpoint's.
+copyFileSync(join(appDir, 'shared', 'setup-diff.js'), join(webDir, 'setup-diff.js'));
+console.log('refreshed web/setup-diff.js from shared/setup-diff.js');
+
 function walk(dir) {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

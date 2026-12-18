@@ -2,8 +2,9 @@
 // real table page (test/clientharness.js) on a GM Splendor table.
 //
 // Tyler's redesign (16 Dec 2026): a slim header (game name + turn
-// pill), the canvas filling the screen, the turn actions floating on
-// the canvas with the zoom controls, chat as a bottom bar that pops
+// pill), the canvas filling the screen, the turn actions in a slim
+// bar above the chat bar (18 Dec 2026 — they floated on the canvas
+// before that), chat as a bottom bar that pops
 // a sheet up over the canvas (Admin / Table / Log), and Splendor's
 // prestige counters riding on the board as tiles instead of living
 // in a panel. This suite pins the wired behaviour: the pill's text
@@ -13,7 +14,18 @@
 //
 // Run:  node test/clientshell.test.js
 
+import { readFileSync } from 'node:fs';
 import { bootServer, bootClient, apiRaw } from './clientharness.js';
+
+// This suite pins the single-canvas shell; the live Splendor setup
+// declares split views (18 Dec 2026), so its fixture tables are
+// created from the same setup with the declaration stripped.
+const plainSplendor = () => {
+  const s = JSON.parse(readFileSync(new URL('../setups/splendor.json', import.meta.url), 'utf8'));
+  delete s.views;
+  delete s.split;
+  return s;
+};
 
 let failures = 0;
 function assert(cond, msg) {
@@ -24,7 +36,7 @@ function assert(cond, msg) {
 const { base, child } = await bootServer();
 try {
   const created = await apiRaw(base, 'POST', '/api/tables', {
-    setupId: 'splendor', gm: true, gmUsername: 'Muse', brief: 'shell test',
+    setup: plainSplendor(), gm: true, gmUsername: 'Muse', brief: 'shell test',
   });
   const tableId = created.tableId;
   const ev = (actor, type, payload) =>
@@ -68,10 +80,16 @@ try {
   assert($('#counters-block').hidden === true,
     'the sheet\'s counters block is hidden — no counter is left off the canvas');
 
-  // --- The floating cluster ----------------------------------------------
+  // --- The action bar ------------------------------------------------------
+  const cluster = h.findAll((n) => n.classList && n.classList.contains('board-actions'))[0] || null;
   const floatSubmit = floatBtn('float-end-turn');
-  assert(!!floatSubmit && inViewport(floatSubmit),
-    'the Submit button floats on the canvas, inside the board viewport');
+  assert(!!floatSubmit && !!cluster && floatSubmit.parentElement === cluster && !inViewport(floatSubmit),
+    'the Submit button sits in the action bar, off the canvas');
+  const bodyKids = h.document.body.children;
+  assert(cluster.parentElement === h.document.body &&
+    bodyKids.indexOf(cluster) < bodyKids.indexOf($('#chat-bar')) &&
+    !$('#table-area').contains(cluster),
+    'the action bar’s home is the shell, directly above the chat bar');
   assert(floatSubmit.textContent === 'Submit turn' && floatSubmit.disabled === true,
     'on a GM table the floating button is Submit turn, disabled while the draft is empty');
   assert($('#end-turn').hidden === true,
@@ -100,8 +118,8 @@ try {
   assert(floatBtn('float-draft-undo').disabled === true && floatSubmit.disabled === true,
     'once the draft is submitted, the cluster\'s draft controls and Submit disable');
   const floatReplay = floatBtn('float-replay-turn');
-  assert(!!floatReplay && inViewport(floatReplay) && floatReplay.textContent === '↺',
-    'the replay rewind rides in the floating cluster on the canvas');
+  assert(!!floatReplay && floatReplay.parentElement === cluster && !inViewport(floatReplay) && floatReplay.textContent === '↺',
+    'the replay rewind rides in the action bar with the other turn actions');
   assert(floatReplay.disabled === true,
     'with no completed turn to replay yet, the rewind is disabled');
   assert(h.findAll((n) => n.id === 'replay-turn').length === 0,

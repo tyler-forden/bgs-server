@@ -9,7 +9,9 @@
 // Ledger tabs were the same list twice). The annotate form is
 // deleted — chat made it redundant; GM annotations arrive through
 // the API and render in the Log as before. Replay last turn left the
-// Table view for a rewind arrow in the floating canvas cluster. And
+// Table view for a rewind arrow in the canvas cluster (the cluster
+// has since moved, whole, to the action bar above the chat bar —
+// Tyler, 18 Dec 2026). And
 // a winner is a GM-side act only: the GM sets the `winner` marker
 // through the API when a game ends — there is NO player-facing
 // control for it — and every client then renders the result; the

@@ -38,18 +38,22 @@ import {
   createRuntime,
   restoreRuntime,
   appendAction,
+  appendLedgerNote,
   postChat,
+  pressStart,
   submitTurnBatch,
   endTurn,
   approveTurn,
   rejectTurn,
   gmContext,
   gmRule,
+  gmBatch,
   undoLastEntry,
   rollDiceInZone,
   sealRoll,
   rollIsSealed,
   summarize,
+  awaitingStatus,
   stampFromSummary,
   visiblePending,
   allActions,
@@ -59,6 +63,16 @@ import {
   redactAction,
 } from '../shared/engine.js';
 import { pinActor } from '../shared/auth.js';
+import {
+  computeNeedsGm,
+  chatFactsFromEntries,
+  gameStartedFromEntries,
+  GM_MANAGER_UPSERT_SQL,
+  gmManagerUpsertValues,
+  GM_ASSIGNED_ACTOR,
+  GM_ASSIGNED_SIGNAL,
+  GM_ASSIGNED_TEXT,
+} from '../shared/gm-manager.js';
 import {
   rulingPushTarget,
   endTurnPushTarget,
@@ -270,13 +284,14 @@ export class TableObject {
     try {
       const s = stampFromSummary(summarize(this.runtime), this.runtime.pendingVersion);
       await this.env.DB.prepare(
-        'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, awaiting, open_entry, pending_count, pending_version, event_count, last_activity_at, updated_at) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+        'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, awaiting, open_entry, pending_count, pending_version, event_count, last_activity_at, started, finished, ready_to_start, updated_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
           'ON CONFLICT(table_id) DO UPDATE SET setup_id = excluded.setup_id, setup_name = excluded.setup_name, ' +
           'gm_mode = excluded.gm_mode, gm_username = excluded.gm_username, players = excluded.players, ' +
           'player_count = excluded.player_count, current_turn = excluded.current_turn, awaiting = excluded.awaiting, open_entry = excluded.open_entry, ' +
           'pending_count = excluded.pending_count, pending_version = excluded.pending_version, event_count = excluded.event_count, ' +
-          'last_activity_at = excluded.last_activity_at, updated_at = excluded.updated_at'
+          'last_activity_at = excluded.last_activity_at, started = excluded.started, finished = excluded.finished, ' +
+          'ready_to_start = excluded.ready_to_start, updated_at = excluded.updated_at'
       )
         .bind(
           s.tableId,
@@ -293,10 +308,76 @@ export class TableObject {
           s.pendingVersion,
           s.eventCount,
           s.lastActivityAt,
+          s.started ? 1 : 0,
+          s.finished ? 1 : 0,
+          s.readyToStart ? 1 : 0,
           Date.now()
         )
         .run();
       this.stampWritten = true;
+      // The GM manager row rides the same moment: every mutation
+      // funnels through persist() → writeStamp(), so recomputing the
+      // needs-GM state here means it is refreshed on EVERY mutation,
+      // exactly as the stamp is.
+      await this.writeManagerRow(s);
+    } catch {
+      // Deliberately swallowed — see the note above.
+    }
+  }
+
+  // Rewrite this table's GM-manager row (D1 `gm_manager`) from the
+  // CURRENT runtime: whether the table needs a GM, why, and the
+  // pending work the need is tied to (shared/gm-manager.js holds the
+  // rules). The upsert writes ONLY the need columns — a lease granted
+  // through the manager endpoints is never touched by a recompute, so
+  // a mutation landing mid-lease cannot steal the table from its GM,
+  // and a recompute that clears need (the ruling that just landed was
+  // this very mutation) leaves the lease to be released or expire.
+  // Best-effort like the stamp: a failed write must not fail the
+  // mutation; the next mutation recomputes again. Non-GM tables get
+  // no row.
+  async writeManagerRow(stamp) {
+    if (!this.env.DB || !this.runtime) return;
+    if (!this.runtime.config || !this.runtime.config.gm) return;
+    try {
+      const rt = this.runtime;
+      const submittedPendings = (rt.pending || []).filter(
+        (p) => p.status === 'pending' && !p.open
+      );
+      // Chat need facts, derived from the ledger itself (the seen
+      // marker is never stored — see chatFactsFromEntries): the
+      // seated usernames, the newest seated-player message, and how
+      // far the GM side has addressed. A chat post is itself a
+      // mutation through persist(), so a question lands in this
+      // recompute the moment it is posted.
+      const seatedUsernames = Object.values((rt.state && rt.state.seats) || {})
+        .filter((s) => s && s.username)
+        .map((s) => s.username);
+      const chat = chatFactsFromEntries(rt.entries, rt.config.gmUsername || null, seatedUsernames);
+      const state = computeNeedsGm({
+        gmMode: true,
+        gmUsername: rt.config.gmUsername || null,
+        submittedPendings,
+        awaiting: awaitingStatus(rt),
+        playerCount: stamp ? stamp.playerCount : 0,
+        started: gameStartedFromEntries(rt.entries),
+        readyToStart: !!(
+          rt.state && rt.state.markers && rt.state.markers.ready_to_start != null
+        ),
+        finished: !!(
+          rt.state && rt.state.markers && rt.state.markers.winner != null
+        ),
+        pendingVersion: rt.pendingVersion || 0,
+        lastActivityAt: stamp ? stamp.lastActivityAt : null,
+        latestPlayerChatSeq: chat.latestPlayerChatSeq,
+        latestPlayerChatAt: chat.latestPlayerChatAt,
+        gmSeenChatSeq: chat.gmSeenChatSeq,
+      });
+      const tableId = rt.state ? rt.state.tableId : null;
+      if (!tableId) return;
+      await this.env.DB.prepare(GM_MANAGER_UPSERT_SQL)
+        .bind(...gmManagerUpsertValues(tableId, state, Date.now()))
+        .run();
     } catch {
       // Deliberately swallowed — see the note above.
     }
@@ -367,6 +448,9 @@ export class TableObject {
         gm: !!body.gm,
         gmUsername: body.gmUsername || null,
         brief: body.brief || null,
+        // Editor play mode (worker.js's play route only): the table
+        // is a disposable preview of an editor draft.
+        preview: body.preview === true,
       });
       await this.ctx.storage.put({ setup });
       await this.persist();
@@ -415,6 +499,28 @@ export class TableObject {
     const pinnedRead = pinActor(authUser, url.searchParams.get('as'));
     if (!pinnedRead.ok) return json(403, { error: pinnedRead.error });
     const asUser = pinnedRead.username;
+
+    // Assignment visibility (Tyler, 17 Dec 2026): worker.js calls this
+    // route exactly once per granted GM-manager lease, and the system
+    // note lands on the ledger at grant time — before any session
+    // exists, and even if none ever materialises. Worker-only by
+    // construction (the object is reachable solely through the
+    // Worker's stub), like /init and /delete: no credential of its
+    // own. The note is a plain annotation entry authored by the
+    // platform actor with the reserved gm_assigned signal, so the
+    // chat derivation skips it and no reader mistakes it for the GM
+    // speaking (see shared/gm-manager.js).
+    if (route === '/gm-assigned' && request.method === 'POST') {
+      const res = appendLedgerNote(runtime, {
+        actor: GM_ASSIGNED_ACTOR,
+        text: GM_ASSIGNED_TEXT,
+        signal: GM_ASSIGNED_SIGNAL,
+        at: Date.now(),
+      });
+      if (!res.ok) return json(500, { error: res.error || 'assignment note failed' });
+      await this.persist();
+      return json(200, { ok: true, entrySeq: res.entrySeq });
+    }
 
     if (route === '/state' && request.method === 'GET') {
       return json(200, summarize(runtime, asUser));
@@ -570,6 +676,29 @@ export class TableObject {
       });
     }
 
+    // The Start press (18 Dec 2026): a seated player declares the
+    // table ready-to-start — the declared lifecycle state the GM
+    // manager's startable need keys off. pressStart appends a
+    // standalone entry carrying the ready_to_start marker; persist()
+    // then recomputes the stamp and the manager row, so the need
+    // exists from the moment the press lands. A repeat press is a
+    // no-op success (alreadyReady) and persists nothing.
+    if (route === '/start' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const pinned = pinActor(authUser, body.actor);
+      if (!pinned.ok) return json(403, { error: pinned.error });
+      if (pinned.username) body.actor = pinned.username;
+      const result = pressStart(runtime, body);
+      if (!result.ok) return json(400, { error: result.error });
+      if (!result.duplicate && !result.alreadyReady) await this.persist();
+      return json(200, {
+        seq: result.seq,
+        entrySeq: result.entrySeq,
+        duplicate: !!result.duplicate,
+        alreadyReady: !!result.alreadyReady,
+      });
+    }
+
     if (route === '/submit-turn' && request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
       const pinned = pinActor(authUser, body.actor);
@@ -603,6 +732,7 @@ export class TableObject {
         : rollDiceInZone(runtime, {
             actor: body.actor,
             zone: body.zone,
+            pieceIds: body.pieceIds,
             idempotencyKey: body.idempotencyKey || null,
           });
       if (!result.ok) return json(400, { error: result.error });
@@ -748,6 +878,46 @@ export class TableObject {
         verdicts: result.verdicts,
         approvedEntrySeq: result.approvedEntrySeq,
         rejectedPendingId: result.rejectedPendingId,
+        closedEntrySeq: result.closedEntrySeq,
+        eventCount: result.eventCount,
+        duplicate: !!result.duplicate,
+        state: result.state,
+      });
+    }
+
+    // The GM's initiative batch (engine gmBatch): ONE write applying a
+    // whole list of GM-initiative movements atomically — the deal /
+    // phase-open path, sibling to /gm-rule's ruling write. Push
+    // handling mirrors /gm-rule: passing play pings the next player,
+    // and an `awaiting` declaration pings every player it newly names
+    // (a dealt round IS a phase open, so its pings must not depend on
+    // which write carried the marker).
+    if (route === '/gm-batch' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const pinned = pinActor(authUser, body.actor);
+      if (!pinned.ok) return json(403, { error: pinned.error });
+      if (pinned.username) body.actor = pinned.username;
+      const turnBefore = runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null;
+      const awaitingBefore = runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null;
+      const result = gmBatch(runtime, body);
+      if (!result.ok) return json(400, { error: result.error });
+      if (!result.duplicate) await this.persist();
+      if (!result.duplicate) {
+        const target = rulingPushTarget({
+          before: turnBefore,
+          after: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+          gmUsername: runtime.config.gmUsername,
+        });
+        if (target) this.notifyTurnPassed(target, 'ruling', body.actor);
+        const phaseTargets = newlyAwaitingPlayers({
+          gmUsername: runtime.config.gmUsername,
+          before: awaitingBefore,
+          after: runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null,
+        });
+        for (const t of phaseTargets) this.notifyTurnPassed(t, 'phase', body.actor);
+      }
+      return json(200, {
+        actionCount: result.actionCount,
         closedEntrySeq: result.closedEntrySeq,
         eventCount: result.eventCount,
         duplicate: !!result.duplicate,

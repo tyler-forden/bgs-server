@@ -45,8 +45,9 @@ try {
     'with no board viewport the legend stays in the column flow, not overlaid');
 
   // --- No canvas: the actions keep their sheet home --------------------------
-  assert(h.findAll((n) => n.classList && n.classList.contains('board-actions')).length === 0,
-    'the floating cluster never enters the page on a board-less table');
+  const cluster = h.findAll((n) => n.classList && n.classList.contains('board-actions'))[0] || null;
+  assert(!!cluster && cluster.hidden === true,
+    'the action bar sits in its shell home but stays hidden on a board-less table');
   assert($('#end-turn').hidden === false,
     'the sheet\'s End turn stays visible — it is the actions\' home here');
   assert($('#turn-pill').hidden === true,

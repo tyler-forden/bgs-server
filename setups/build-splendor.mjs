@@ -244,7 +244,9 @@ GM TABLE PROCEDURES — after approving a turn, in order:
 2. Noble: if the player's bonuses now meet a face-up noble's requirements, move that tile into the player's nobles zone and raise their prestige counter by 3. One noble per turn; if two qualify, the player's choice stands.
 3. Recount: add up the player's pool stocks across all six pools once more — the total must be 10 or fewer before play passes.
 4. Pass play: set the current_turn marker to the other player and end your turn.
-5. Game end: when the final round completes, announce the winner and the final prestige scores in a table note.`;
+5. Game end: when the final round completes, announce the winner and the final prestige scores in a table note.
+
+Derived state: each player's pool stocks (all six pools), bonuses by colour and prestige, plus the bank's remaining stock per supply — kept as running tallies, updated with every ruling.`;
 
 // Board layout — PRESENTATION DATA ONLY. The setup declares one `board`
 // surface (19 × 30.25 board units) and an `at: { x, y, w, h }` for every
@@ -497,10 +499,13 @@ function build() {
   // header titles on this table — EXCEPT the reserved zones, which
   // declare `title: 'Reserved'`: that text renders ON the zone itself.
   //
-  // The bought-cards zones also declare a sort order (generic config
-  // data, display-only): bonus colour first — a no-op inside one
-  // colour's own column, kept so the one declaration reads the same
-  // everywhere — then ascending points, then ascending tier.
+  // The bought-cards zones declare the arrival order (generic config
+  // data, display-only): `sort: 'arrival'` — cards line up in the
+  // order they were bought, oldest at the top of the fan, the latest
+  // purchase at its front (the bottom of the cascade, fully visible,
+  // cost and all), so the newest card is the one that reads at a
+  // glance. (Tyler, 17 Dec 2026 — this replaces the earlier key sort:
+  // bonus colour, then points, then tier.)
   //
   // The nobles zones declare the SAME vertical fan as the bought
   // columns and their own sort — points ascending, then the tile's
@@ -519,10 +524,6 @@ function build() {
   // spots — a display declaration stands on every zone where cards
   // accumulate unpositioned: the bought columns (fan), the nobles
   // zones (fan) and the reserved zones (stack).
-  const BOUGHT_SORT = [
-    { key: 'bonus.gem', order: ['emerald', 'sapphire', 'ruby', 'diamond', 'onyx'] },
-    'points', 'tier',
-  ];
   const NOBLES_SORT = ['points', 'label'];
   const RESERVED_SORT = [
     'points', 'tier',
@@ -546,7 +547,7 @@ function build() {
         count: 0, color: GEMS[key].color, seat: `P${p}`,
         piece: { kind: 'gem', label: GEMS[key].label, color: GEMS[key].color, image: GEMS[key].image },
       });
-      add({ id: `p${p}-cards-${key}`, kind: 'zone', label: `Player ${p} — ${GEMS[key].label} cards`, holds: 'card', fan: 'vertical', sort: BOUGHT_SORT, seat: `P${p}`, title: false, color: GEMS[key].color });
+      add({ id: `p${p}-cards-${key}`, kind: 'zone', label: `Player ${p} — ${GEMS[key].label} cards`, holds: 'card', fan: 'vertical', sort: 'arrival', seat: `P${p}`, title: false, color: GEMS[key].color });
     }
     add({
       id: `p${p}-gems-gold`, kind: 'supply', label: `Player ${p} — Gold pool`,
@@ -584,13 +585,24 @@ function build() {
         'Card data: seal256/splendor assets/cards.csv (github.com/seal256/splendor), cross-validated as an identical multiset against andrzejchmura/splendor src/cards.json — 90 cards (40/30/20). Nobles: the NOBLES list in seal256/splendor pysplendor/splendor.py (10 nobles, 3 prestige each).',
       generatedBy: 'setups/build-splendor.mjs — regenerate with: node setups/build-splendor.mjs',
       notes:
-        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. All four decks — the three tier decks and the noble deck — declare `shuffle: true`: the engine re-randomises each stack every time a table is created, so each new game deals different cards and draws a different three nobles from the ten. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the prestige counters are placed on the board as tiles in the empty strip right of the nobles row (P1 left, P2 right) — the bands themselves are packed exactly as approved, so the tiles take the one stretch of canvas the approved layout leaves empty, and no approved placement moves. Held gems are the stock of the player\'s own on-board per-colour pool SUPPLIES (count 0 at setup), not counters and not loose pieces: a take or payment is one spawn between the bank supply and the pool of the matching colour. Layout (16 Dec 2026): each player\'s band is seven columns inside a frame that outlines the whole band — five colour columns (that colour\'s pool, 2 units tall, above its bought-cards zone), the Gold column (the Gold pool above the player\'s nobles zone, where won nobles live) and the reserved column spanning the band\'s full height, set apart from the bought columns by a wider gap with a thin divider frame in it; every band component sits 0.2 units inside its frame. Display declarations, all generic: every gem pool (bank supplies included) declares its gem\'s `color` on the component itself and renders shaded/outlined in it (declared only — nothing is inferred from prototypes or contents), and the bought-cards zones declare their colour the same way, so an empty card zone is shaded in the colour of card that belongs there (the reserved and nobles zones declare no colour — reserved holds any colour, and the nobles zone reads by its place and its tiles); every gem supply declares a friendly `displayName` (\'Diamonds\', \'Rubies\', \'Gold\'…) — the name the pool displays as, its stock shown as a bold count beside the gem or \'Empty\' — while the underlying labels stay the components\' names for ids, action text and the GM; the bought-cards zones declare `fan: \'vertical\'` (cards cascade downward) and a display-only sort (bonus colour — a no-op inside one colour\'s column — then points, then tier); the nobles zones declare the same fan with their own sort (points, then label), so won nobles cascade downward, each tile\'s score showing on its top strip; the reserved zones declare `stack: \'vertical\'` — their cards sit one below another at full size, no overlap, each wholly visible — with their own sort (points, then tier, then bonus colour); every zone declares `title: false` (no header titles) except the reserved zones, which declare `title: \'Reserved\'` — that text shown on the zone itself. Each player\'s pools, zones, prestige counter and band frame declare `seat` (the seat they belong to): once the seat is claimed, labels and action texts show the player\'s name in place of the seat\'s, and the frame carries that name as its title on its top border.',
+        'Decks are deterministically shuffled (fixed seeds) at generation time; the top of each deck is the END of its pieces stack. All four decks — the three tier decks and the noble deck — declare `shuffle: true`: the engine re-randomises each stack every time a table is created, so each new game deals different cards and draws a different three nobles from the ten. Noble tiles are labelled Noble 1..10 in source order — the source datasets carry no tile names. The board component and the components\' `at` placements are presentation data for the zoomable board view; the prestige counters are placed on the board as tiles in the empty strip right of the nobles row (P1 left, P2 right) — the bands themselves are packed exactly as approved, so the tiles take the one stretch of canvas the approved layout leaves empty, and no approved placement moves. Held gems are the stock of the player\'s own on-board per-colour pool SUPPLIES (count 0 at setup), not counters and not loose pieces: a take or payment is one spawn between the bank supply and the pool of the matching colour. Layout (16 Dec 2026): each player\'s band is seven columns inside a frame that outlines the whole band — five colour columns (that colour\'s pool, 2 units tall, above its bought-cards zone), the Gold column (the Gold pool above the player\'s nobles zone, where won nobles live) and the reserved column spanning the band\'s full height, set apart from the bought columns by a wider gap with a thin divider frame in it; every band component sits 0.2 units inside its frame. Display declarations, all generic: every gem pool (bank supplies included) declares its gem\'s `color` on the component itself and renders shaded/outlined in it (declared only — nothing is inferred from prototypes or contents), and the bought-cards zones declare their colour the same way, so an empty card zone is shaded in the colour of card that belongs there (the reserved and nobles zones declare no colour — reserved holds any colour, and the nobles zone reads by its place and its tiles); every gem supply declares a friendly `displayName` (\'Diamonds\', \'Rubies\', \'Gold\'…) — the name the pool displays as, its stock shown as a bold count beside the gem or \'Empty\' — while the underlying labels stay the components\' names for ids, action text and the GM; the bought-cards zones declare `fan: \'vertical\'` (cards cascade downward) and a display-only arrival order (`sort: \'arrival\'` — the cards line up in the order they were bought, the latest purchase at the front of the fan, fully visible); the nobles zones declare the same fan with their own sort (points, then label), so won nobles cascade downward, each tile\'s score showing on its top strip; the reserved zones declare `stack: \'vertical\'` — their cards sit one below another at full size, no overlap, each wholly visible — with their own sort (points, then tier, then bonus colour); every zone declares `title: false` (no header titles) except the reserved zones, which declare `title: \'Reserved\'` — that text shown on the zone itself. Each player\'s pools, zones, prestige counter and band frame declare `seat` (the seat they belong to): once the seat is claimed, labels and action texts show the player\'s name in place of the seat\'s, and the frame carries that name as its title on its top border.',
     },
     brief: BRIEF,
     seats: [
       { id: 'P1', label: 'Player 1' },
       { id: 'P2', label: 'Player 2' },
     ],
+    // Canvas views + split layout (approved by Tyler 18 Dec 2026, live
+    // flip of the gallery draft): rendering declarations only — the
+    // main view is the shared strip between the player frames; each
+    // player view is exactly its seat's frame rect. Pane 2 binds both
+    // player views (switcher + Mine); hard clip.
+    views: [
+      { id: 'main', name: 'Main board', rect: { x: 0, y: 8.95, w: 19, h: 12.55 } },
+      { id: 'p1', name: 'Player 1', seat: 'P1', rect: { x: 0, y: 21.5, w: 18.7, h: 8.65 } },
+      { id: 'p2', name: 'Player 2', seat: 'P2', rect: { x: 0, y: 0.3, w: 18.7, h: 8.65 } },
+    ],
+    split: { clip: 'hard', panes: [{ views: ['main'] }, { views: ['p1', 'p2'] }] },
     events,
   };
 }

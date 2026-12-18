@@ -109,6 +109,82 @@ const viewFor = (pieces) => ({
   el.remove();
 }
 
+// --- Zone rendering mode: guidance never clips, contains clips --------------
+// Tyler, 18 Dec 2026: a zone is a marked space on the table. By
+// default it is GUIDANCE — an item placed in it paints over the zone
+// and may spill past its edge whole; the zone must not cut it. (The
+// tight paths used to carry overflow: hidden, which both sliced
+// overhanging items at the padding box AND kept the zone's border
+// line permanently on top of them — the "border: behind doesn't
+// work" report.) A zone declaring `contains: true` opts into the
+// other mode: its items are cut at its edge. These pins read the
+// REAL stylesheet's computed overflow, the layer where the clip
+// actually happens.
+{
+  const board = { id: 'b', kind: 'board', label: 'B', width: 17.5, height: 15.5 };
+  const bidZone = (extra) => ({
+    id: 'p2-bid', kind: 'zone', label: 'Sam — bid cards', holds: 'card',
+    at: { x: 0, y: 0, w: 6, h: 3.25 }, ...extra,
+  });
+  const zoneOf = (el) => el.querySelector('.zone');
+
+  const guidance = render.boardComponentEl(board, [bidZone({})], viewFor(samBid), {});
+  document.body.appendChild(guidance);
+  assert(
+    getComputedStyle(zoneOf(guidance)).overflow === 'visible',
+    'GUIDANCE: a tight zone computes overflow: visible — its items are never cut at its edge',
+  );
+  guidance.remove();
+
+  const contained = render.boardComponentEl(board, [bidZone({ contains: true })], viewFor(samBid), {});
+  document.body.appendChild(contained);
+  assert(
+    zoneOf(contained).classList.contains('zone-contains') &&
+      getComputedStyle(zoneOf(contained)).overflow === 'hidden',
+    'CONTAINS: a tight zone declaring contains computes overflow: hidden — its items are cut at its edge',
+  );
+  contained.remove();
+
+  const genericContained = render.zoneComponentEl(
+    { id: 'g-box', kind: 'zone', label: 'Box', contains: true },
+    { seats: [], piecesAt: () => [], ghostsAt: () => [], removedAt: () => [] }, {});
+  document.body.appendChild(genericContained);
+  assert(
+    getComputedStyle(genericContained.querySelector('.zone')).overflow === 'hidden',
+    'CONTAINS: the generic path clips too — one switch, every path',
+  );
+  genericContained.remove();
+
+  // An overhanging item under guidance: five full-size cards stacked
+  // in a 6-unit slot — the lowest cards' geometry runs far past the
+  // frame's bottom, and nothing clips them (the overflow pin above);
+  // the frame itself keeps the slot's size exactly (sizes stay
+  // independent — the zone is not resized by its contents either).
+  const stackZone = {
+    id: 'stk', kind: 'zone', label: 'Stack', holds: 'card', stack: 'vertical', title: false,
+    at: { x: 0, y: 0, w: 2.4, h: 6 },
+  };
+  const five = [0, 1, 2, 3, 4].map((i) => ({
+    kind: 'card', id: `ov${i}`, label: `Card ${i}`, points: i,
+    location: { component: 'stk' },
+  }));
+  const stackView = {
+    seats: [], piecesAt: (cid) => (cid === 'stk' ? five : []),
+    ghostsAt: () => [], removedAt: () => [],
+  };
+  const stackEl = render.boardComponentEl(board, [stackZone], stackView, {});
+  document.body.appendChild(stackEl);
+  const sZone = stackEl.querySelector('.zone');
+  const sCards = [...stackEl.querySelectorAll('.zone .piece.card')];
+  const lastBottom = parseFloat(sCards[4].style.top) + 116; // CARD_H
+  assert(
+    sCards.length === 5 && lastBottom > parseFloat(sZone.style.height) &&
+      getComputedStyle(sZone).overflow === 'visible',
+    'GUIDANCE: an overhanging card\'s geometry runs past the frame\'s bottom and the frame does not clip it',
+  );
+  stackEl.remove();
+}
+
 // --- The stacked fan (hand zones — relative is intended there) --------------
 // A stacked zone of nothing but playing cards now fans them (render.js
 // .card-fan): the cards must STILL compute to position: relative (the
@@ -131,6 +207,31 @@ const viewFor = (pieces) => ({
     'a fan zone\'s frame computes to height: auto — it grows with its rows instead of spilling over the next label',
   );
   el.remove();
+}
+
+// --- Split panes are NOT centred (Tyler, 18 Dec 2026) -------------------------
+// The pane group is never centred in its window: the panes collect
+// at the start of the stacking axis and whatever space the layout's
+// enlarge pass (boardview.js's splitPaneLayout) could not fill
+// stays at the end. The stylesheet's part of that rule is
+// flex-start on both axes (the axes swap with the stacking
+// direction, so the column and the .split-side row alike). jsdom
+// computes no layout, so the computed flex properties are the pin
+// — the same way this suite pins the card cascade. (An earlier
+// draft of this change centred the panes; Tyler replaced it with
+// the enlarge rule before it ever shipped.)
+{
+  const panes = document.createElement('div');
+  panes.className = 'split-panes';
+  document.body.appendChild(panes);
+  const cs = getComputedStyle(panes);
+  assert(cs.display === 'flex' && cs.justifyContent === 'flex-start' && cs.alignItems === 'flex-start',
+    'the split panes container computes to flex-start on both axes — the arrangement is not centred, leftover stays at the end');
+  panes.classList.add('split-side');
+  const csSide = getComputedStyle(panes);
+  assert(csSide.flexDirection === 'row' && csSide.justifyContent === 'flex-start' && csSide.alignItems === 'flex-start',
+    'side-by-side panes (the .split-side row) start-align on both axes too');
+  panes.remove();
 }
 
 // --- The flow grid fallback (a positioned card keeps the zone on the grid) --

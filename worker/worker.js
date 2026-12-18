@@ -4,7 +4,26 @@
 // (local/server.js):
 //
 //   GET  /api/setups                 bundled setup registry (id, name, brief)
-//   POST /api/tables                 create a table from a setup
+//   GET  /api/setups/:id             the RESOLVED base setup, in full (the
+//                                    editor's base: the published override
+//                                    when one exists, else the bundled
+//                                    setup) + its published marker
+//   GET  /api/setup-drafts/:id       the caller's saved editor draft (?username=)
+//   PUT  /api/setup-drafts/:id       save an editor draft (re-validated:
+//                                    validateSetup + the presentation-only
+//                                    locked-field diff, shared/setup-diff.js)
+//   DELETE /api/setup-drafts/:id     delete the caller's editor draft
+//   POST /api/setup-drafts/:id/play  play mode: a disposable preview table
+//                                    created from the caller's saved draft
+//                                    (full gate re-run first), auto-seating
+//                                    the caller at the first seat
+//   POST /api/setup-overrides/:id    publish the caller's saved draft as the
+//                                    live setup (full gate re-run against
+//                                    the current resolved base)
+//   DELETE /api/setup-overrides/:id  revert to the bundled setup
+//   POST /api/tables                 create a table from a setup (a setupId
+//                                    resolves the published override when
+//                                    one exists, else the bundled setup)
 //   GET  /api/tables/:id             current state summary (stored state)
 //   GET  /api/tables/:id/sync        the client's combined poll read: the
 //                                    D1 stamp answers {changed:false}
@@ -16,6 +35,8 @@
 //   POST /api/tables/:id/events      append a generic movement
 //   POST /api/tables/:id/submit-turn a player's locally-drafted turn,
 //                                    submitted as one batch → pending entry
+//   POST /api/tables/:id/start       a seated player presses Start: the
+//                                    table's declared ready-to-start state
 //   POST /api/tables/:id/end-turn    close the open ledger entry (on a GM
 //                                    table, submits a player's pending turn)
 //   POST /api/tables/:id/approve-turn  GM publishes a pending turn
@@ -40,12 +61,28 @@
 import { TableObject } from './table-object.js';
 import { hashToken, generateToken, bearerToken, pinActor } from '../shared/auth.js';
 import { VAPID_PUBLIC_KEY } from '../shared/push.js';
-import { stampFromSummary } from '../shared/engine.js';
+import { stampFromSummary, validateSetup } from '../shared/engine.js';
+import { checkDraftDiff, validateViewsSplit } from '../shared/setup-diff.js';
+import {
+  CLAIM_LONGPOLL_MS,
+  CLAIM_POLL_MS,
+  computeNeedsGm,
+  managerRowFromDb,
+  selectClaimCandidate,
+  peekResponse,
+  applyClaim,
+  applyHeartbeat,
+  applyRelease,
+  claimResponse,
+  GM_MANAGER_UPSERT_SQL,
+  gmManagerUpsertValues,
+} from '../shared/gm-manager.js';
 import ticTacToe from '../setups/tic-tac-toe.json';
 import splendor from '../setups/splendor.json';
 import ninetyNine from '../setups/ninety-nine.json';
 import ninetyNineDummy from '../setups/ninety-nine-dummy.json';
 import yahtzee from '../setups/yahtzee.json';
+import railroadInk from '../setups/railroad-ink.json';
 
 export { TableObject };
 
@@ -54,7 +91,7 @@ export { TableObject };
 // a file and a line here; no engine code changes. The registry is listed
 // via GET /api/setups so the front end's picker is data-driven too. (The
 // D1 `setups` table remains the per-table directory copy it always was.)
-const SETUPS = { 'tic-tac-toe': ticTacToe, splendor, 'ninety-nine': ninetyNine, 'ninety-nine-dummy': ninetyNineDummy, yahtzee };
+const SETUPS = { 'tic-tac-toe': ticTacToe, splendor, 'ninety-nine': ninetyNine, 'ninety-nine-dummy': ninetyNineDummy, yahtzee, 'railroad-ink': railroadInk };
 
 function json(status, obj) {
   return new Response(JSON.stringify(obj), {
@@ -73,6 +110,75 @@ async function authUserFor(request, env) {
   return row ? row.username : null;
 }
 
+// --- Setup resolution (editor chunk 3: publish) ------------------------------
+// A setup's RESOLVED BASE is its published override (D1 setup_overrides)
+// when one exists, else the bundled setup. Table creation by setupId,
+// the editor's base and every draft gate resolve through here, so a
+// publish changes exactly one thing — what FUTURE tables and future
+// draft saves are measured against. Existing tables never resolve
+// anything: their setup snapshotted into their object at creation.
+// Returns null when the setupId names no bundled setup. A missing
+// overrides table (code deployed before its DDL) or a corrupt row
+// falls back to the bundled setup rather than wedging creation.
+async function resolveBaseSetup(env, setupId) {
+  const bundled = SETUPS[setupId];
+  if (!bundled) return null;
+  if (env.DB) {
+    const row = await env.DB.prepare(
+      'SELECT setup, updated_at, by_user FROM setup_overrides WHERE setup_id = ?'
+    )
+      .bind(setupId)
+      .first()
+      .catch(() => null);
+    if (row) {
+      try {
+        return {
+          setup: JSON.parse(row.setup),
+          published: { byUser: row.by_user, updatedAt: row.updated_at },
+        };
+      } catch {
+        /* corrupt override row — the bundled setup stays the base */
+      }
+    }
+  }
+  return { setup: bundled, published: null };
+}
+
+// The full draft gate, shared by play mode and publish (the draft save
+// runs the same three checks inline): the draft must be a valid setup
+// (validateSetup), internally consistent in its views/panes
+// (validateViewsSplit) and presentation-only against the CURRENT
+// resolved base (checkDraftDiff). Returns a refusal Response, or null
+// when the draft passes — a draft that couldn't save can't play or
+// publish either, and a base that moved under a saved draft is caught
+// here with the problem named.
+function draftGateResponse(base, draft, setupId) {
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+    return json(400, { error: 'provide a "draft" setup object' });
+  }
+  if (draft.id !== setupId) {
+    return json(400, { error: `the draft's "id" must be "${setupId}"` });
+  }
+  const viewProblems = validateViewsSplit(draft);
+  if (viewProblems.length) {
+    return json(400, {
+      error: `the draft's views/panes do not hold together: ${viewProblems.join('; ')}`,
+      problems: viewProblems,
+    });
+  }
+  const errors = validateSetup(draft);
+  if (errors.length) return json(400, { error: 'the draft is not a valid setup', errors });
+  const check = checkDraftDiff(base, draft);
+  if (!check.ok) {
+    const named = check.violations.map((v) => `${v.path} (${v.reason})`).join('; ');
+    return json(400, {
+      error: `the draft changes locked fields: ${named}`,
+      violations: check.violations,
+    });
+  }
+  return null;
+}
+
 // --- Table stamps (D1) -----------------------------------------------------
 // One row per table of PUBLIC metadata only (see schema.sql): the
 // object's version counters, activity, seating and turn facts. The
@@ -89,13 +195,14 @@ function stampRowFromSummary(summary, pendingVersion) {
 async function upsertStamp(env, s) {
   if (!env.DB || !s || !s.tableId) return;
   await env.DB.prepare(
-    'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, awaiting, open_entry, pending_count, pending_version, event_count, last_activity_at, updated_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+    'INSERT INTO table_stamps (table_id, setup_id, setup_name, gm_mode, gm_username, players, player_count, current_turn, awaiting, open_entry, pending_count, pending_version, event_count, last_activity_at, started, finished, ready_to_start, updated_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
       'ON CONFLICT(table_id) DO UPDATE SET setup_id = excluded.setup_id, setup_name = excluded.setup_name, ' +
       'gm_mode = excluded.gm_mode, gm_username = excluded.gm_username, players = excluded.players, ' +
       'player_count = excluded.player_count, current_turn = excluded.current_turn, awaiting = excluded.awaiting, open_entry = excluded.open_entry, ' +
       'pending_count = excluded.pending_count, pending_version = excluded.pending_version, event_count = excluded.event_count, ' +
-      'last_activity_at = excluded.last_activity_at, updated_at = excluded.updated_at'
+      'last_activity_at = excluded.last_activity_at, started = excluded.started, finished = excluded.finished, ' +
+      'ready_to_start = excluded.ready_to_start, updated_at = excluded.updated_at'
   )
     .bind(
       s.tableId,
@@ -112,9 +219,146 @@ async function upsertStamp(env, s) {
       s.pendingVersion || 0,
       s.eventCount || 0,
       s.lastActivityAt ?? null,
+      s.started ? 1 : 0,
+      s.finished ? 1 : 0,
+      s.readyToStart ? 1 : 0,
       Date.now()
     )
     .run();
+  await upsertManagerFromStamp(env, s);
+}
+
+// --- GM manager (D1 `gm_manager`) ------------------------------------------
+// One row per GM table: whether it needs a GM and the lease a working
+// GM holds (see shared/gm-manager.js for the rules and constants).
+// The table's Durable Object recomputes the need columns on every
+// mutation; the Worker's copy here is only the stamp-repair backfill
+// (a table whose object has not run the new code yet), and it never
+// overwrites a row whose pendingVersion already matches AND which
+// carries the precise pending ids only the object can name.
+
+async function upsertManagerFromStamp(env, s) {
+  if (!env.DB || !s || !s.tableId || !s.gmMode) return;
+  try {
+    const existing = await env.DB.prepare('SELECT * FROM gm_manager WHERE table_id = ?')
+      .bind(s.tableId)
+      .first()
+      .catch(() => null);
+    if (
+      existing &&
+      (existing.pending_version || 0) === (s.pendingVersion || 0) &&
+      existing.pending_ids &&
+      existing.pending_ids !== '[]'
+    ) {
+      return; // the object's precise row stands
+    }
+    // A chat row is likewise the object's alone: the stamp carries
+    // no chat facts (the seen marker lives in the ledger), so a
+    // summary-derived write could only clear a need it cannot see.
+    // Chat transitions are all object mutations, which rewrite the
+    // row themselves — the backfill never needs to touch one.
+    if (existing && existing.reason === 'chat') {
+      return; // the object's chat row stands
+    }
+    // The lifecycle facts come FROM THE STAMP (18 Dec 2026): it
+    // carries ever-started, finished and ready-to-start as the
+    // object derived them, so this backfill judges the table exactly
+    // as the object would. The previous approximation — "started"
+    // meant a turn marker was set right now — read a finished game
+    // (whose ending ruling had cleared current_turn) as never
+    // started and resurrected it as startable; that is the bug this
+    // build removes, and no current-state approximation may return
+    // here.
+    const count = s.pendingCount || 0;
+    const state = computeNeedsGm({
+      gmMode: true,
+      gmUsername: s.gmUsername || null,
+      // The stamp names no pending ids (they are not public metadata);
+      // count-only placeholders record the need without inventing ids.
+      submittedPendings: Array.from({ length: count }, () => ({ id: null })),
+      awaiting: s.awaiting
+        ? { declared: [], submitted: [], remaining: [...s.awaiting], locked: s.awaiting.length === 0 }
+        : null,
+      playerCount: s.playerCount || 0,
+      started: !!s.started,
+      readyToStart: !!s.readyToStart,
+      finished: !!s.finished,
+      pendingVersion: s.pendingVersion || 0,
+      lastActivityAt: s.lastActivityAt ?? null,
+    });
+    if (count > 0) {
+      state.pendingId = null;
+      state.pendingIds = [];
+      state.pendingSince = existing && existing.pending_since != null ? existing.pending_since : (s.lastActivityAt ?? null);
+    }
+    await env.DB.prepare(GM_MANAGER_UPSERT_SQL)
+      .bind(...gmManagerUpsertValues(s.tableId, state, Date.now()))
+      .run();
+  } catch {
+    // Backfill is best-effort, exactly like the stamp itself.
+  }
+}
+
+// The needing rows, in D1 order (callers apply the pure priority
+// ordering from shared/gm-manager.js). Shared by the claim attempt
+// and the read-only peek, so both see exactly the same needs.
+async function readNeedingRows(env) {
+  const rowsRes = await env.DB.prepare('SELECT * FROM gm_manager WHERE needs_gm = 1').all();
+  return (rowsRes.results || []).map(managerRowFromDb).filter(Boolean);
+}
+
+// One claim attempt: read the needing rows, pick the highest-priority
+// claimable one with the pure ordering, then grant the lease with a
+// CONDITIONAL update — the grant lands only if the row still needs a
+// GM and still carries the lease state the selection saw (no lease, or
+// the same expired lease). A lost race changes 0 rows and the caller
+// re-selects. Returns the claim response, or null when nothing was
+// granted on this attempt.
+async function tryClaimOnce(env, owner, now) {
+  const rows = await readNeedingRows(env);
+  const candidate = selectClaimCandidate(rows, now);
+  if (!candidate) return null;
+  const lease = applyClaim(candidate, {
+    owner,
+    leaseId: 'lease-' + crypto.randomUUID(),
+    now,
+  });
+  if (!lease) return null;
+  const res = await env.DB.prepare(
+    'UPDATE gm_manager SET lease_owner = ?, lease_id = ?, lease_expires_at = ?, heartbeat_at = ?, claimed_at = ? ' +
+      'WHERE table_id = ? AND needs_gm = 1 AND (lease_id IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= ? OR lease_id = ?)'
+  )
+    .bind(
+      lease.leaseOwner,
+      lease.leaseId,
+      lease.leaseExpiresAt,
+      lease.heartbeatAt,
+      lease.claimedAt,
+      candidate.tableId,
+      now,
+      candidate.leaseId
+    )
+    .run();
+  if (!res || !res.meta || res.meta.changes !== 1) return null;
+  return claimResponse(candidate, lease);
+}
+
+// Assignment visibility (Tyler, 17 Dec 2026): ask the table object to
+// append the system assignment note for a just-granted lease. Called
+// exactly once per successful grant (the conditional UPDATE above is
+// the grant's single atomic point), so the ledger gains exactly one
+// note per claim — retries included, which is the visibility wanted:
+// a claim whose session never materialises still leaves its trace.
+// Best-effort by design: the lease is already granted, so a failed
+// note must never fail the claim.
+async function postGmAssignedNote(env, tableId, leaseId) {
+  const stub = env.TABLE.getByName(tableId);
+  const res = await stub.fetch('https://table/gm-assigned', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ leaseId }),
+  });
+  if (!res.ok) throw new Error(`gm-assigned note for ${tableId} failed: ${res.status}`);
 }
 
 function directoryRowFromStamp(row) {
@@ -150,6 +394,11 @@ function directoryRowFromStamp(row) {
     awaiting,
     openEntry,
     pendingCount: row.pending_count || 0,
+    // The declared lifecycle, as the stamp carries it (stamps written
+    // before the columns existed read as false).
+    started: !!row.started,
+    finished: !!row.finished,
+    readyToStart: !!row.ready_to_start,
     lastActivityAt: row.last_activity_at ?? null,
   };
 }
@@ -170,6 +419,9 @@ function directoryRowFromSummary(tableId, s) {
     // reader may see, so it read 0 for everyone but the GM while a
     // turn genuinely waited.
     pendingCount: s.pendingCount,
+    started: !!s.started,
+    finished: !!s.finished,
+    readyToStart: !!s.readyToStart,
     lastActivityAt: s.lastActivityAt,
   };
 }
@@ -245,6 +497,102 @@ export default {
     const authUser = presented ? await authUserFor(request, env) : null;
     if (presented && !authUser) return json(401, { error: 'unknown or revoked API token' });
 
+    // --- GM manager endpoints ------------------------------------------------
+    // GM-token auth, exactly as the rest of the GM API: a bearer token
+    // verified against D1 `api_tokens` (above). Unlike the username-
+    // trusting table routes, the manager requires a token: a lease is
+    // a real lock, so claiming one is never anonymous.
+    //   POST /api/gm-manager/claim     {} — long-polls up to ~25s for
+    //     the highest-priority claimable table and grants its lease.
+    //     An optional { waitSeconds } (0–25) shortens the hold.
+    //   POST /api/gm-manager/peek      {} — READ-ONLY: the currently
+    //     claimable needs (tableId + reason, in claim order). Grants
+    //     no lease, posts no assignment note, mutates nothing — the
+    //     sleeping manager's wake watcher polls it (18 Dec 2026).
+    //   POST /api/gm-manager/heartbeat { tableId, leaseId }
+    //   POST /api/gm-manager/release   { tableId, leaseId }
+    if (request.method === 'POST' && url.pathname.startsWith('/api/gm-manager/')) {
+      if (!env.DB) return json(503, { error: 'GM manager store (D1) is not available' });
+      if (!authUser) return json(401, { error: 'the GM manager needs a GM API token' });
+      const body = await request.json().catch(() => ({}));
+
+      if (url.pathname === '/api/gm-manager/peek') {
+        const rows = await readNeedingRows(env);
+        return json(200, peekResponse(rows, Date.now()));
+      }
+
+      if (url.pathname === '/api/gm-manager/claim') {
+        const pinned = pinActor(authUser, typeof body.owner === 'string' ? body.owner : null);
+        if (!pinned.ok) return json(403, { error: pinned.error });
+        const waitRaw = body.waitSeconds == null ? null : Number(body.waitSeconds);
+        const waitMs =
+          waitRaw == null || !Number.isFinite(waitRaw)
+            ? CLAIM_LONGPOLL_MS
+            : Math.min(CLAIM_LONGPOLL_MS, Math.max(0, Math.floor(waitRaw * 1000)));
+        const deadline = Date.now() + waitMs;
+        for (;;) {
+          const now = Date.now();
+          const granted = await tryClaimOnce(env, authUser, now).catch(() => null);
+          if (granted) {
+            await postGmAssignedNote(env, granted.tableId, granted.leaseId).catch(() => {});
+            return json(200, granted);
+          }
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) return json(200, { claimed: false });
+          await new Promise((r) => setTimeout(r, Math.min(CLAIM_POLL_MS, remaining)));
+        }
+      }
+
+      if (url.pathname === '/api/gm-manager/heartbeat' || url.pathname === '/api/gm-manager/release') {
+        const tableId = typeof body.tableId === 'string' ? body.tableId : '';
+        const leaseId = typeof body.leaseId === 'string' ? body.leaseId : '';
+        if (!tableId || !leaseId) return json(400, { error: 'provide "tableId" and "leaseId"' });
+        const row = await env.DB.prepare('SELECT * FROM gm_manager WHERE table_id = ?')
+          .bind(tableId)
+          .first();
+        if (!row) return json(404, { error: `no GM-managed table "${tableId}"` });
+        const mgr = managerRowFromDb(row);
+        if (url.pathname === '/api/gm-manager/heartbeat') {
+          const now = Date.now();
+          const applied = applyHeartbeat(mgr, { leaseId, now });
+          if (!applied) {
+            return json(409, { error: 'that lease is not the current lease for this table' });
+          }
+          const res = await env.DB.prepare(
+            'UPDATE gm_manager SET lease_expires_at = ?, heartbeat_at = ? WHERE table_id = ? AND lease_id = ?'
+          )
+            .bind(applied.leaseExpiresAt, applied.heartbeatAt, tableId, leaseId)
+            .run();
+          if (!res || !res.meta || res.meta.changes !== 1) {
+            return json(409, { error: 'that lease is not the current lease for this table' });
+          }
+          return json(200, {
+            ok: true,
+            tableId,
+            leaseId,
+            leaseExpiresAt: applied.leaseExpiresAt,
+            heartbeatAt: applied.heartbeatAt,
+          });
+        }
+        const applied = applyRelease(mgr, { leaseId });
+        if (!applied) {
+          return json(409, { error: 'that lease is not the current lease for this table' });
+        }
+        const res = await env.DB.prepare(
+          'UPDATE gm_manager SET lease_owner = NULL, lease_id = NULL, lease_expires_at = NULL, heartbeat_at = NULL, claimed_at = NULL ' +
+            'WHERE table_id = ? AND lease_id = ?'
+        )
+          .bind(tableId, leaseId)
+          .run();
+        if (!res || !res.meta || res.meta.changes !== 1) {
+          return json(409, { error: 'that lease is not the current lease for this table' });
+        }
+        return json(200, { ok: true, released: true, tableId });
+      }
+
+      return json(404, { error: 'no such route' });
+    }
+
     // --- GET /api/setups — the bundled setup registry (for the picker) -----
     // Public data: id, display name, and the config's default brief (the
     // front end pre-fills the GM brief box from it).
@@ -256,6 +604,226 @@ export default {
           brief: s.brief || null,
         })),
       });
+    }
+
+    // --- GET /api/setups/:id — the resolved base setup, in full -------------
+    // The setup editor's base declaration: the published override when
+    // one exists, else the bundled setup (which is never written by
+    // any route). `published` names the override's publisher and time,
+    // or is null on the bundled setup.
+    const setupMatch = url.pathname.match(/^\/api\/setups\/([a-z0-9-]+)$/);
+    if (request.method === 'GET' && setupMatch) {
+      const resolved = await resolveBaseSetup(env, setupMatch[1]);
+      if (!resolved) return json(404, { error: `no bundled setup "${setupMatch[1]}"` });
+      return json(200, { setup: resolved.setup, published: resolved.published });
+    }
+
+    // --- Setup editor drafts (item 3c, chunk 1) ------------------------------
+    // One draft per (setup, username), keyed by the player name the
+    // client plays as — the same username-trusting pattern as push
+    // subscriptions. A draft never reaches ordinary table creation:
+    // creation resolves the published override or the bundled setup,
+    // never a draft. The only other reader is play mode (below), which
+    // turns a draft into a clearly-marked disposable preview table.
+    // The save re-validates before storing: the draft must pass the
+    // engine's validateSetup AND its diff against the RESOLVED base
+    // (the published override when one exists, else bundled) must
+    // stay inside the presentation allowlist (shared/setup-diff.js) —
+    // ids, types, counts and every gameplay property are locked,
+    // enforced here, not just in the editor UI.
+    const draftMatch = url.pathname.match(/^\/api\/setup-drafts\/([a-z0-9-]+)$/);
+    if (draftMatch && (request.method === 'GET' || request.method === 'PUT' || request.method === 'DELETE')) {
+      if (!env.DB) return json(503, { error: 'draft store (D1) is not available' });
+      const setupId = draftMatch[1];
+      const resolved = await resolveBaseSetup(env, setupId);
+      if (!resolved) return json(404, { error: `no bundled setup "${setupId}"` });
+      const base = resolved.setup;
+
+      if (request.method === 'GET') {
+        const username = (url.searchParams.get('username') || '').trim();
+        if (!username) return json(400, { error: 'provide a "username"' });
+        const row = await env.DB.prepare(
+          'SELECT draft, updated_at FROM setup_drafts WHERE setup_id = ? AND username = ?'
+        ).bind(setupId, username).first();
+        if (!row) return json(404, { error: `no saved draft of "${setupId}" for "${username}"` });
+        return json(200, { setupId, username, draft: JSON.parse(row.draft), updatedAt: row.updated_at });
+      }
+
+      const body = await request.json().catch(() => ({}));
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      if (!username) return json(400, { error: 'provide a "username"' });
+
+      if (request.method === 'DELETE') {
+        // Scoped to the username: an editor can only delete its own draft.
+        await env.DB.prepare('DELETE FROM setup_drafts WHERE setup_id = ? AND username = ?')
+          .bind(setupId, username)
+          .run();
+        return json(200, { deleted: true });
+      }
+
+      // PUT — save the draft, re-validated.
+      const draft = body.draft;
+      if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+        return json(400, { error: 'provide a "draft" setup object' });
+      }
+      if (draft.id !== setupId) {
+        return json(400, { error: `the draft's "id" must be "${setupId}"` });
+      }
+      const viewProblems = validateViewsSplit(draft);
+      if (viewProblems.length) {
+        return json(400, {
+          error: `the draft's views/panes do not hold together: ${viewProblems.join('; ')}`,
+          problems: viewProblems,
+        });
+      }
+      const errors = validateSetup(draft);
+      if (errors.length) return json(400, { error: 'the draft is not a valid setup', errors });
+      const check = checkDraftDiff(base, draft);
+      if (!check.ok) {
+        const named = check.violations.map((v) => `${v.path} (${v.reason})`).join('; ');
+        return json(400, {
+          error: `the draft changes locked fields: ${named}`,
+          violations: check.violations,
+        });
+      }
+      const now = Date.now();
+      await env.DB.prepare(
+        'INSERT INTO setup_drafts (setup_id, username, draft, updated_at) VALUES (?, ?, ?, ?) ' +
+          'ON CONFLICT(setup_id, username) DO UPDATE SET draft = excluded.draft, updated_at = excluded.updated_at'
+      ).bind(setupId, username, JSON.stringify(draft), now).run();
+      return json(200, { ok: true, setupId, username, updatedAt: now });
+    }
+
+    // --- POST /api/setup-drafts/:id/play — play mode (item 3c, chunk 3) -----
+    // Creates a DISPOSABLE preview table from the caller's SAVED draft:
+    // the draft passes the full gate against the current resolved base
+    // first (a base that moved under the draft refuses, naming the
+    // problem), then the table is created from the draft itself — the
+    // creation path takes the setup object, exactly as a bundled
+    // creation hands over its setup. The table is marked in its
+    // config (preview) and titled "Preview — <Setup name>", GM mode
+    // is off, and the editor is auto-seated at the first seat so split
+    // view and Mine work on arrival. Otherwise it is an ordinary
+    // table: it snapshots the draft at creation (later draft edits
+    // never reach it) and deletes from the Games list as usual.
+    const playMatch = url.pathname.match(/^\/api\/setup-drafts\/([a-z0-9-]+)\/play$/);
+    if (request.method === 'POST' && playMatch) {
+      if (!env.DB) return json(503, { error: 'draft store (D1) is not available' });
+      const setupId = playMatch[1];
+      const resolved = await resolveBaseSetup(env, setupId);
+      if (!resolved) return json(404, { error: `no bundled setup "${setupId}"` });
+      const body = await request.json().catch(() => ({}));
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      if (!username) return json(400, { error: 'provide a "username"' });
+      const row = await env.DB.prepare(
+        'SELECT draft FROM setup_drafts WHERE setup_id = ? AND username = ?'
+      )
+        .bind(setupId, username)
+        .first();
+      if (!row) {
+        return json(404, {
+          error: `no saved draft of "${setupId}" for "${username}" — save the draft before playing it`,
+        });
+      }
+      const draft = JSON.parse(row.draft);
+      const refusal = draftGateResponse(resolved.setup, draft, setupId);
+      if (refusal) return refusal;
+      const previewSetup = { ...draft, name: `Preview — ${draft.name}` };
+      const tableId = 't-' + crypto.randomUUID().slice(0, 8);
+      const stub = env.TABLE.getByName(tableId);
+      const init = await stub.fetch('https://table/init', {
+        method: 'POST',
+        body: JSON.stringify({
+          tableId,
+          setup: previewSetup,
+          gm: false,
+          gmUsername: null,
+          brief: null,
+          preview: true,
+        }),
+      });
+      if (!init.ok) return init;
+      // Directory rows, mirroring ordinary creation — except the
+      // setups directory copy stays the RESOLVED BASE (the preview's
+      // retitled copy is the table's own snapshot, not a new base).
+      await env.DB.prepare(
+        'INSERT OR IGNORE INTO setups (id, name, setup, updated_at) VALUES (?, ?, ?, ?)'
+      )
+        .bind(resolved.setup.id, resolved.setup.name, JSON.stringify(resolved.setup), Date.now())
+        .run();
+      await env.DB.prepare(
+        'INSERT INTO tables (id, setup_id, setup_name, created_at) VALUES (?, ?, ?, ?)'
+      )
+        .bind(tableId, previewSetup.id, previewSetup.name, Date.now())
+        .run();
+      // Auto-seat the editor at the first seat.
+      let seat = null;
+      const stateRes = await stub.fetch(`https://table/state?table=${tableId}`, { method: 'GET' });
+      if (stateRes.ok) {
+        const st = await stateRes.json().catch(() => null);
+        const first = st && Array.isArray(st.seats) ? st.seats[0] : null;
+        if (first && first.id) {
+          const claim = await stub.fetch(`https://table/events?table=${tableId}`, {
+            method: 'POST',
+            body: JSON.stringify({
+              type: 'seat_claimed',
+              actor: username,
+              payload: { seat: first.id, username },
+            }),
+          });
+          if (claim.ok) seat = first.id;
+        }
+      }
+      return json(201, { tableId, preview: true, seat });
+    }
+
+    // --- Setup overrides — publish / revert (item 3c, chunk 3) --------------
+    // POST promotes the caller's SAVED draft to the live setup for
+    // that setupId (a row in setup_overrides): the full gate runs
+    // again against the CURRENT resolved base, so a draft that
+    // couldn't save can't publish, and a base that moved under the
+    // draft refuses by name. DELETE removes the row — the bundled
+    // setup is live again. Neither touches drafts or existing tables:
+    // publishing changes only what future creation resolves.
+    const overrideMatch = url.pathname.match(/^\/api\/setup-overrides\/([a-z0-9-]+)$/);
+    if (overrideMatch && (request.method === 'POST' || request.method === 'DELETE')) {
+      if (!env.DB) return json(503, { error: 'override store (D1) is not available' });
+      const setupId = overrideMatch[1];
+      if (!SETUPS[setupId]) return json(404, { error: `no bundled setup "${setupId}"` });
+      const body = await request.json().catch(() => ({}));
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      if (!username) return json(400, { error: 'provide a "username"' });
+
+      if (request.method === 'DELETE') {
+        const res = await env.DB.prepare('DELETE FROM setup_overrides WHERE setup_id = ?')
+          .bind(setupId)
+          .run();
+        return json(200, { ok: true, setupId, reverted: !!(res.meta && res.meta.changes) });
+      }
+
+      // POST — publish the caller's saved draft.
+      const row = await env.DB.prepare(
+        'SELECT draft FROM setup_drafts WHERE setup_id = ? AND username = ?'
+      )
+        .bind(setupId, username)
+        .first();
+      if (!row) {
+        return json(404, {
+          error: `no saved draft of "${setupId}" for "${username}" — save a draft before publishing it`,
+        });
+      }
+      const draft = JSON.parse(row.draft);
+      const resolved = await resolveBaseSetup(env, setupId);
+      const refusal = draftGateResponse(resolved.setup, draft, setupId);
+      if (refusal) return refusal;
+      const now = Date.now();
+      await env.DB.prepare(
+        'INSERT INTO setup_overrides (setup_id, setup, updated_at, by_user) VALUES (?, ?, ?, ?) ' +
+          'ON CONFLICT(setup_id) DO UPDATE SET setup = excluded.setup, updated_at = excluded.updated_at, by_user = excluded.by_user'
+      )
+        .bind(setupId, JSON.stringify(draft), now, username)
+        .run();
+      return json(200, { ok: true, setupId, byUser: username, updatedAt: now });
     }
 
     // --- GET /api/tables — table directory (summaries, for the GM CLI) -----
@@ -298,7 +866,14 @@ export default {
 
     if (request.method === 'POST' && url.pathname === '/api/tables') {
       const body = await request.json().catch(() => ({}));
-      const setup = body.setup || SETUPS[body.setupId];
+      // A setupId resolves the published override when one exists,
+      // else the bundled setup; an explicit setup object is used as
+      // given (its own validateSetup runs in the object's init).
+      let setup = body.setup || null;
+      if (!setup && body.setupId) {
+        const resolved = await resolveBaseSetup(env, body.setupId);
+        setup = resolved ? resolved.setup : null;
+      }
       if (!setup) {
         return json(400, { error: 'provide "setupId" (bundled setup) or "setup"' });
       }
@@ -362,6 +937,7 @@ export default {
         if (env.DB) {
           await env.DB.prepare('DELETE FROM tables WHERE id = ?').bind(tableId).run();
           await env.DB.prepare('DELETE FROM table_stamps WHERE table_id = ?').bind(tableId).run();
+          await env.DB.prepare('DELETE FROM gm_manager WHERE table_id = ?').bind(tableId).run();
         }
         return json(200, { deleted: tableId });
       }
@@ -516,7 +1092,7 @@ export default {
       return res;
     }
 
-    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|chat|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|undo|roll))?$/);
+    const m = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|chat|start|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|gm-batch|undo|roll))?$/);
     if (m) {
       const [, tableId, , sub] = m;
       const stub = env.TABLE.getByName(tableId);

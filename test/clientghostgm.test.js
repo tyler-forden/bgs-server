@@ -16,7 +16,18 @@
 //
 // Run:  node test/clientghostgm.test.js
 
+import { readFileSync } from 'node:fs';
 import { bootServer, bootClient, apiRaw } from './clientharness.js';
+
+// This suite pins single-canvas rendering; the live Splendor setup
+// declares split views (18 Dec 2026), so its fixture tables are
+// created from the same setup with the declaration stripped.
+const plainSplendor = () => {
+  const s = JSON.parse(readFileSync(new URL('../setups/splendor.json', import.meta.url), 'utf8'));
+  delete s.views;
+  delete s.split;
+  return s;
+};
 
 let failures = 0;
 function assert(cond, msg) {
@@ -27,7 +38,7 @@ function assert(cond, msg) {
 const { base, child } = await bootServer();
 try {
   const created = await apiRaw(base, 'POST', '/api/tables', {
-    setupId: 'splendor', gm: true, gmUsername: 'Muse', brief: 'gm ghost test',
+    setup: plainSplendor(), gm: true, gmUsername: 'Muse', brief: 'gm ghost test',
   });
   const tableId = created.tableId;
   const ev = (actor, type, payload) =>

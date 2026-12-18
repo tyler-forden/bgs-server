@@ -21,12 +21,14 @@ import {
   createRuntime,
   appendAction,
   postChat,
+  pressStart,
   submitTurnBatch,
   endTurn,
   approveTurn,
   rejectTurn,
   gmContext,
   gmRule,
+  gmBatch,
   undoLastEntry,
   rollDiceInZone,
   sealRoll,
@@ -41,6 +43,7 @@ import {
   redactAction,
 } from '../shared/engine.js';
 import { hashToken, generateToken, bearerToken, pinActor } from '../shared/auth.js';
+import { checkDraftDiff, validateViewsSplit } from '../shared/setup-diff.js';
 import {
   VAPID_PUBLIC_KEY,
   rulingPushTarget,
@@ -142,6 +145,19 @@ const tokenByUser = new Map();
 // VAPID keys from the environment (BGS_VAPID_PRIVATE_KEY /
 // BGS_VAPID_PUBLIC_KEY) so tests can point them at a capture server;
 // unset, delivery is a no-op.
+// Setup editor drafts (item 3c, chunk 1): the in-memory mirror of the
+// Worker's D1 setup_drafts — `${setupId}\n${username}` ->
+// { draft, updatedAt }. Ordinary table creation never reads this
+// map; play mode (chunk 3) is the one other reader, and it turns a
+// draft into a clearly-marked disposable preview table.
+const setupDrafts = new Map();
+
+// Setup editor publishes (item 3c, chunk 3): the in-memory mirror of
+// the Worker's D1 setup_overrides — setupId -> { setup, updatedAt,
+// byUser }. Table creation by setupId resolves a row here when one
+// exists, else the bundled setup file.
+const setupOverrides = new Map();
+
 const pushSubs = new Map();
 const pushStore = {
   async listFor(username) {
@@ -197,6 +213,56 @@ async function loadBundledSetup(setupId) {
   }
 }
 
+// The RESOLVED BASE for a setup (mirrors the Worker's
+// resolveBaseSetup): the published override when one exists, else
+// the bundled setup. Returns { setup, published } or null when the
+// setupId names no bundled setup.
+async function resolveBaseSetup(setupId) {
+  const bundled = await loadBundledSetup(setupId);
+  if (!bundled) return null;
+  const row = setupOverrides.get(setupId);
+  if (row) {
+    return { setup: row.setup, published: { byUser: row.byUser, updatedAt: row.updatedAt } };
+  }
+  return { setup: bundled, published: null };
+}
+
+// The full draft gate (mirrors the Worker's draftGateResponse): the
+// same three checks the draft save runs — validateViewsSplit,
+// validateSetup, then the presentation-only diff against the CURRENT
+// resolved base. Returns { status, body } for a refusal, or null when
+// the draft passes. Play mode and publish both run it, so a draft
+// that couldn't save can't be played or published either.
+function draftGate(base, draft, setupId) {
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+    return { status: 400, body: { error: 'provide a "draft" setup object' } };
+  }
+  if (draft.id !== setupId) {
+    return { status: 400, body: { error: `the draft's "id" must be "${setupId}"` } };
+  }
+  const viewProblems = validateViewsSplit(draft);
+  if (viewProblems.length) {
+    return {
+      status: 400,
+      body: {
+        error: `the draft's views/panes do not hold together: ${viewProblems.join('; ')}`,
+        problems: viewProblems,
+      },
+    };
+  }
+  const errors = validateSetup(draft);
+  if (errors.length) return { status: 400, body: { error: 'the draft is not a valid setup', errors } };
+  const check = checkDraftDiff(base, draft);
+  if (!check.ok) {
+    const named = check.violations.map((v) => `${v.path} (${v.reason})`).join('; ');
+    return {
+      status: 400,
+      body: { error: `the draft changes locked fields: ${named}`, violations: check.violations },
+    };
+  }
+  return null;
+}
+
 // The bundled setup registry: every setups/<id>.json on disk, listed for
 // the front end's picker. Configs are data files — a new one appears here
 // with no code change.
@@ -248,10 +314,12 @@ async function serveStatic(req, res, url) {
   } catch {
     // /engine.js is the shared engine, copied into web/ by the asset
     // build (worker/build-web-assets.mjs); on a fresh checkout that copy
-    // may not exist yet — serve the source it is copied from.
-    if (rel === 'engine.js') {
+    // may not exist yet — serve the source it is copied from. The same
+    // holds for /setup-diff.js (shared/setup-diff.js, the editor's
+    // locked-field guard).
+    if (rel === 'engine.js' || rel === 'setup-diff.js') {
       try {
-        const data = await readFile(path.join(appRoot, 'shared', 'engine.js'));
+        const data = await readFile(path.join(appRoot, 'shared', rel));
         res.writeHead(200, { 'content-type': MIME['.js'] });
         return res.end(data);
       } catch {
@@ -334,6 +402,9 @@ const server = http.createServer(async (req, res) => {
           awaiting: s.awaiting,
           openEntry: s.openEntry,
           pendingCount: s.pendingCount,
+          started: !!s.started,
+          finished: !!s.finished,
+          readyToStart: !!s.readyToStart,
           lastActivityAt: s.lastActivityAt,
         };
       });
@@ -345,10 +416,163 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { setups: await listBundledSetups() });
     }
 
+    // --- GET /api/setups/:id — the resolved base setup, in full -------------
+    // The setup editor's base declaration: the published override when
+    // one exists, else the bundled setup; `published` names the
+    // override's publisher and time, or is null.
+    const setupMatch = url.pathname.match(/^\/api\/setups\/([a-z0-9-]+)$/);
+    if (req.method === 'GET' && setupMatch) {
+      const resolved = await resolveBaseSetup(setupMatch[1]);
+      if (!resolved) return sendJson(res, 404, { error: `no bundled setup "${setupMatch[1]}"` });
+      return sendJson(res, 200, { setup: resolved.setup, published: resolved.published });
+    }
+
+    // --- Setup editor drafts (item 3c, chunk 1) — mirrors the Worker --------
+    // One draft per (setup, username); ordinary table creation never
+    // reads them. The save re-validates against the RESOLVED base
+    // (published override when one exists, else bundled):
+    // validateSetup + the presentation-only locked-field diff
+    // (shared/setup-diff.js).
+    const draftMatch = url.pathname.match(/^\/api\/setup-drafts\/([a-z0-9-]+)$/);
+    if (draftMatch && (req.method === 'GET' || req.method === 'PUT' || req.method === 'DELETE')) {
+      const setupId = draftMatch[1];
+      const resolved = await resolveBaseSetup(setupId);
+      if (!resolved) return sendJson(res, 404, { error: `no bundled setup "${setupId}"` });
+      const base = resolved.setup;
+      const keyOf = (username) => `${setupId}\n${username}`;
+
+      if (req.method === 'GET') {
+        const username = (url.searchParams.get('username') || '').trim();
+        if (!username) return sendJson(res, 400, { error: 'provide a "username"' });
+        const row = setupDrafts.get(keyOf(username));
+        if (!row) return sendJson(res, 404, { error: `no saved draft of "${setupId}" for "${username}"` });
+        return sendJson(res, 200, { setupId, username, draft: row.draft, updatedAt: row.updatedAt });
+      }
+
+      const body = await readJsonBody(req);
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      if (!username) return sendJson(res, 400, { error: 'provide a "username"' });
+
+      if (req.method === 'DELETE') {
+        setupDrafts.delete(keyOf(username));
+        return sendJson(res, 200, { deleted: true });
+      }
+
+      const draft = body.draft;
+      if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+        return sendJson(res, 400, { error: 'provide a "draft" setup object' });
+      }
+      if (draft.id !== setupId) {
+        return sendJson(res, 400, { error: `the draft's "id" must be "${setupId}"` });
+      }
+      const viewProblems = validateViewsSplit(draft);
+      if (viewProblems.length) {
+        return sendJson(res, 400, {
+          error: `the draft's views/panes do not hold together: ${viewProblems.join('; ')}`,
+          problems: viewProblems,
+        });
+      }
+      const errors = validateSetup(draft);
+      if (errors.length) return sendJson(res, 400, { error: 'the draft is not a valid setup', errors });
+      const check = checkDraftDiff(base, draft);
+      if (!check.ok) {
+        const named = check.violations.map((v) => `${v.path} (${v.reason})`).join('; ');
+        return sendJson(res, 400, {
+          error: `the draft changes locked fields: ${named}`,
+          violations: check.violations,
+        });
+      }
+      const now = Date.now();
+      setupDrafts.set(keyOf(username), { draft, updatedAt: now });
+      return sendJson(res, 200, { ok: true, setupId, username, updatedAt: now });
+    }
+
+    // --- POST /api/setup-drafts/:id/play — play mode (item 3c, chunk 3) -----
+    // Mirrors the Worker: a DISPOSABLE preview table from the caller's
+    // SAVED draft, gated against the current resolved base first. The
+    // table is config-marked preview and titled "Preview — <Setup
+    // name>", GM off, the editor auto-seated at the first seat.
+    // Otherwise an ordinary table (snapshot at creation, deletable).
+    const playMatch = url.pathname.match(/^\/api\/setup-drafts\/([a-z0-9-]+)\/play$/);
+    if (req.method === 'POST' && playMatch) {
+      const setupId = playMatch[1];
+      const resolved = await resolveBaseSetup(setupId);
+      if (!resolved) return sendJson(res, 404, { error: `no bundled setup "${setupId}"` });
+      const body = await readJsonBody(req);
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      if (!username) return sendJson(res, 400, { error: 'provide a "username"' });
+      const row = setupDrafts.get(`${setupId}\n${username}`);
+      if (!row) {
+        return sendJson(res, 404, {
+          error: `no saved draft of "${setupId}" for "${username}" — save the draft before playing it`,
+        });
+      }
+      const refusal = draftGate(resolved.setup, row.draft, setupId);
+      if (refusal) return sendJson(res, refusal.status, refusal.body);
+      const previewSetup = { ...row.draft, name: `Preview — ${row.draft.name}` };
+      const tableId = newTableId();
+      const runtime = createRuntime(previewSetup, tableId, { preview: true });
+      tables.set(tableId, { setup: previewSetup, runtime });
+      // Auto-seat the editor at the first seat.
+      let seat = null;
+      const first = Object.values(runtime.state.seats)[0];
+      if (first) {
+        const claim = appendAction(runtime, {
+          type: 'seat_claimed',
+          actor: username,
+          payload: { seat: first.id, username },
+        });
+        if (claim.ok) seat = first.id;
+      }
+      refreshStamp(tableId);
+      return sendJson(res, 201, { tableId, preview: true, seat });
+    }
+
+    // --- Setup overrides — publish / revert (item 3c, chunk 3) --------------
+    // Mirrors the Worker: POST promotes the caller's SAVED draft to
+    // the live setup (full gate against the CURRENT resolved base
+    // first); DELETE removes the override — the bundled setup is live
+    // again. Drafts and existing tables are untouched by both.
+    const overrideMatch = url.pathname.match(/^\/api\/setup-overrides\/([a-z0-9-]+)$/);
+    if (overrideMatch && (req.method === 'POST' || req.method === 'DELETE')) {
+      const setupId = overrideMatch[1];
+      if (!(await loadBundledSetup(setupId))) {
+        return sendJson(res, 404, { error: `no bundled setup "${setupId}"` });
+      }
+      const body = await readJsonBody(req);
+      const username = typeof body.username === 'string' ? body.username.trim() : '';
+      if (!username) return sendJson(res, 400, { error: 'provide a "username"' });
+
+      if (req.method === 'DELETE') {
+        const reverted = setupOverrides.delete(setupId);
+        return sendJson(res, 200, { ok: true, setupId, reverted });
+      }
+
+      const row = setupDrafts.get(`${setupId}\n${username}`);
+      if (!row) {
+        return sendJson(res, 404, {
+          error: `no saved draft of "${setupId}" for "${username}" — save a draft before publishing it`,
+        });
+      }
+      const resolved = await resolveBaseSetup(setupId);
+      const refusal = draftGate(resolved.setup, row.draft, setupId);
+      if (refusal) return sendJson(res, refusal.status, refusal.body);
+      const now = Date.now();
+      setupOverrides.set(setupId, { setup: row.draft, updatedAt: now, byUser: username });
+      return sendJson(res, 200, { ok: true, setupId, byUser: username, updatedAt: now });
+    }
+
     // --- POST /api/tables — create a table from a setup ----------------------
     if (req.method === 'POST' && url.pathname === '/api/tables') {
       const body = await readJsonBody(req);
-      const setup = body.setup || (body.setupId ? await loadBundledSetup(body.setupId) : null);
+      // A setupId resolves the published override when one exists,
+      // else the bundled setup; an explicit setup object is used as
+      // given (validated just below).
+      let setup = body.setup || null;
+      if (!setup && body.setupId) {
+        const resolved = await resolveBaseSetup(body.setupId);
+        setup = resolved ? resolved.setup : null;
+      }
       if (!setup) {
         return sendJson(res, 400, { error: 'provide "setupId" (bundled setup) or "setup"' });
       }
@@ -369,7 +593,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, { tableId });
     }
 
-    const tableMatch = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|sync|chat|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|undo|roll))?$/);
+    const tableMatch = url.pathname.match(/^\/api\/tables\/([^/]+)(\/(events|ledger|sync|chat|start|end-turn|submit-turn|approve-turn|reject-turn|gm-context|gm-rule|gm-batch|undo|roll))?$/);
     if (tableMatch) {
       const [, tableId, , sub] = tableMatch;
       const table = tables.get(tableId);
@@ -552,6 +776,27 @@ const server = http.createServer(async (req, res) => {
           duplicate: !!result.duplicate,
         });
       }
+      // --- POST /api/tables/:id/start — a seated player presses Start --------
+      // The declared ready-to-start state (18 Dec 2026): pressStart
+      // appends a standalone entry carrying the ready_to_start
+      // marker; refreshStamp moves the stamp, which is what the GM
+      // manager's startable need is computed from. A repeat press is
+      // a no-op success (alreadyReady).
+      if (req.method === 'POST' && sub === 'start') {
+        const body = await readJsonBody(req);
+        const pinned = pinActor(authUser, body.actor);
+        if (!pinned.ok) return sendJson(res, 403, { error: pinned.error });
+        if (pinned.username) body.actor = pinned.username;
+        const result = pressStart(runtime, body);
+        if (!result.ok) return sendJson(res, 400, { error: result.error });
+        if (!result.duplicate && !result.alreadyReady) refreshStamp(tableId);
+        return sendJson(res, 200, {
+          seq: result.seq,
+          entrySeq: result.entrySeq,
+          duplicate: !!result.duplicate,
+          alreadyReady: !!result.alreadyReady,
+        });
+      }
       // --- POST /api/tables/:id/submit-turn — a player's whole turn, at once -
       // The turn was drafted locally in the player's client; the batch is
       // folded onto the current public state and becomes a pending entry
@@ -692,6 +937,41 @@ const server = http.createServer(async (req, res) => {
           state: result.state,
         });
       }
+      // --- POST /api/tables/:id/gm-batch — the GM initiative write ---------
+      // One list of GM-initiative movements (a deal, a phase open, a
+      // reset outside a ruling), stale-guarded by baseEventCount and
+      // applied atomically (engine gmBatch).
+      if (req.method === 'POST' && sub === 'gm-batch') {
+        const body = await readJsonBody(req);
+        const pinned = pinActor(authUser, body.actor);
+        if (!pinned.ok) return sendJson(res, 403, { error: pinned.error });
+        if (pinned.username) body.actor = pinned.username;
+        const turnBefore = runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null;
+        const awaitingBefore = runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null;
+        const result = gmBatch(runtime, body);
+        if (!result.ok) return sendJson(res, 400, { error: result.error });
+        if (!result.duplicate) refreshStamp(tableId);
+        if (!result.duplicate) {
+          notifyLocal(runtime, rulingPushTarget({
+            before: turnBefore,
+            after: runtime.state.markers ? (runtime.state.markers.current_turn ?? null) : null,
+            gmUsername: runtime.config.gmUsername,
+          }), 'ruling', body.actor);
+          const phaseTargets = newlyAwaitingPlayers({
+            gmUsername: runtime.config.gmUsername,
+            before: awaitingBefore,
+            after: runtime.state.markers ? (runtime.state.markers.awaiting ?? null) : null,
+          });
+          for (const t of phaseTargets) notifyLocal(runtime, t, 'phase', body.actor);
+        }
+        return sendJson(res, 200, {
+          actionCount: result.actionCount,
+          closedEntrySeq: result.closedEntrySeq,
+          eventCount: result.eventCount,
+          duplicate: !!result.duplicate,
+          state: result.state,
+        });
+      }
       // --- POST /api/tables/:id/undo — revert the most recent entry ----------
       if (req.method === 'POST' && sub === 'undo') {
         const body = await readJsonBody(req);
@@ -727,6 +1007,7 @@ const server = http.createServer(async (req, res) => {
           : rollDiceInZone(runtime, {
               actor: body.actor,
               zone: body.zone,
+              pieceIds: body.pieceIds,
               idempotencyKey: body.idempotencyKey || null,
             });
         if (!result.ok) return sendJson(res, 400, { error: result.error });

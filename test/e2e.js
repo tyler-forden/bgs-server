@@ -1138,22 +1138,19 @@ try {
   }
   {
     // Zone sort order is config data too: the bought-cards zones declare
-    // theirs (bonus colour — a no-op inside one colour's column — then
-    // points, then tier); the reserved zones declare theirs (points,
-    // then tier, then bonus colour — a mixed-colour zone, so points
-    // leads); the player nobles zones declare theirs (points, then
-    // label — a deterministic cascade); pools and the shop nobles zone
-    // declare none.
-    const boughtSort = [
-      { key: 'bonus.gem', order: ['emerald', 'sapphire', 'ruby', 'diamond', 'onyx'] },
-      'points', 'tier',
-    ];
+    // the arrival order ('arrival' — purchase order, the latest buy at
+    // the fan's front; Tyler, 17 Dec 2026, replacing the old bonus
+    // colour / points / tier key sort); the reserved zones declare
+    // theirs (points, then tier, then bonus colour — a mixed-colour
+    // zone, so points leads); the player nobles zones declare theirs
+    // (points, then label — a deterministic cascade); pools and the
+    // shop nobles zone declare none.
     const reservedSort = [
       'points', 'tier',
       { key: 'bonus.gem', order: ['emerald', 'sapphire', 'ruby', 'diamond', 'onyx'] },
     ];
-    assert(canon(spc['p1-cards-ruby'].sort) === canon(boughtSort) &&
-      canon(spc['p2-cards-emerald'].sort) === canon(boughtSort) &&
+    assert(spc['p1-cards-ruby'].sort === 'arrival' &&
+      spc['p2-cards-emerald'].sort === 'arrival' &&
       canon(spc['p1-reserved'].sort) === canon(reservedSort) &&
       canon(spc['p2-reserved'].sort) === canon(reservedSort) &&
       canon(spc['p1-nobles'].sort) === canon(['points', 'label']) &&
@@ -1696,16 +1693,34 @@ try {
   spState = await getState(sp);
   assert(selfSpawn.status === 200 && spComps(spState)['gem-ruby'].remaining === 3,
     'a spawn from a supply into itself changes no stock');
-  // A piece dropped onto a FOREIGN supply is absorbed into that
-  // supply's stock (piece_removed with toSupply): a reserved card
-  // drawn earlier goes not back to its deck but into the ruby bank.
+  // A piece dropped onto a FOREIGN supply is refused: a supply holds
+  // only its OWN declared pieces (the supply-membership rule —
+  // Tyler's Splendor report, 17 Dec 2026: an Emerald supply must not
+  // accept an Onyx token). piece_removed with toSupply naming a gem
+  // pool cannot absorb a reserved card; the fold refuses, the card
+  // stays where it was, and no stock moves on either side.
   const reservedCard = Object.values(spState.pieces).find((p) => p.location.component === 'p1-reserved');
   const foreign = await send(sp, 'piece_removed', 'Tester', { pieceId: reservedCard.id, toSupply: 'gem-ruby' });
-  assert(foreign.status === 200, 'removing a piece into a foreign supply succeeds');
+  assert(foreign.status === 400 && /cannot go into supply "gem-ruby"/.test(foreign.data.error || ''),
+    'removing a piece into a foreign supply is refused by supply membership');
   spState = await getState(sp);
-  assert(!spState.pieces[reservedCard.id] && spComps(spState)['gem-ruby'].remaining === 4 &&
+  assert(spState.pieces[reservedCard.id] && spComps(spState)['gem-ruby'].remaining === 3 &&
     spComps(spState)['deck-1'].remaining === 34,
-    'the absorbed piece joins the foreign supply\'s stock; its origin keeps the count it lost');
+    'the refused removal moved no stock and the card stays on the table');
+  // The foreign pool-to-pool spawn is refused the same way: an Onyx
+  // token drawn from its bank cannot be spawned into the Emerald pool.
+  const foreignSpawn = await send(sp, 'piece_spawned', 'Tester', { fromSupply: 'gem-onyx', to: { component: 'p1-gems-emerald' } });
+  assert(foreignSpawn.status === 400, 'a foreign pool-to-pool spawn is refused by supply membership');
+  spState = await getState(sp);
+  assert(spComps(spState)['p1-gems-emerald'].remaining === 0 && spComps(spState)['gem-onyx'].remaining === 4,
+    'the refused spawn moved no stock on either side');
+  // And the plain return still works: the reserved card removed with
+  // no toSupply goes home to its deck.
+  const returnedHome = await send(sp, 'piece_removed', 'Tester', { pieceId: reservedCard.id });
+  assert(returnedHome.status === 200, 'the reserved card removed plainly returns to its origin deck');
+  spState = await getState(sp);
+  assert(!spState.pieces[reservedCard.id] && spComps(spState)['deck-1'].remaining === 35,
+    'the deck count is restored and the card is off the table');
 
   // A GM-run Splendor table with no explicit brief inherits the config's.
   r = await req('POST', '/api/tables', { setupId: 'splendor', gm: true, gmUsername: 'SplendorGM' });
@@ -2649,6 +2664,110 @@ try {
   const trickCard = Object.values(r.data.state.pieces).find((p) => p.id === playedS.id);
   assert(trickCard && trickCard.label === playedS.label && !trickCard.hidden,
     'the played card is fully visible in the delta sync state (it left the private area)');
+
+  // --- the Start press: the declared table lifecycle (18 Dec 2026) ------------
+  // A seated player presses Start (its own route, like chat) and the
+  // table becomes ready-to-start — with whoever is seated at that
+  // moment, solo included. The summary and the directory carry the
+  // lifecycle facts; started is EVER started, so the ending ruling's
+  // clearing of current_turn can never read as a fresh table again.
+  const indexHtml = await reqText('/');
+  assert(indexHtml.status === 200 && indexHtml.text.includes('id="start-game"') && indexHtml.text.includes('id="seats"'),
+    'the served table page carries the Start button in the Table tab, with the players list');
+  const appJsStart = await reqText('/app.js');
+  assert(appJsStart.status === 200 && appJsStart.text.includes('/start') && appJsStart.text.includes('start-block'),
+    'the served client wires the Start button to the start route');
+  const createdStart = await req('POST', '/api/tables', {
+    setupId: 'tic-tac-toe', gm: true, gmUsername: 'start-gm', brief: BRIEF,
+  });
+  const tst = createdStart.data.tableId;
+  await send(tst, 'seat_claimed', 'solo-sam', { seat: 'X', username: 'solo-sam' });
+  let stState = await getState(tst);
+  assert(stState.readyToStart === false && stState.started === false && stState.finished === false,
+    'a fresh GM table is not started, not ready, not finished');
+  r = await req('POST', `/api/tables/${tst}/start`, { actor: 'mallory' });
+  assert(r.status === 400, 'a non-seated user cannot press Start');
+  r = await req('POST', `/api/tables/${tst}/start`, { actor: 'solo-sam', idempotencyKey: 'start-1' });
+  assert(r.status === 200 && r.data.alreadyReady === false, 'the SOLO seated player presses Start');
+  stState = await getState(tst);
+  assert(stState.markers.ready_to_start === true && stState.readyToStart === true && stState.started === false,
+    'the press stands as the ready_to_start marker; the game itself has not started');
+  const pressEntries = (await getLedger(tst)).length;
+  r = await req('POST', `/api/tables/${tst}/start`, { actor: 'solo-sam', idempotencyKey: 'start-2' });
+  assert(r.status === 200 && r.data.alreadyReady === true && (await getLedger(tst)).length === pressEntries,
+    'a second press is a no-op success and appends nothing');
+  {
+    const dir = (await req('GET', '/api/tables')).data.tables;
+    const row = dir.find((x) => x.tableId === tst);
+    assert(row && row.readyToStart === true && row.started === false && row.finished === false,
+      'the directory row carries the lifecycle: ready, unstarted, unfinished');
+  }
+  await send(tst, 'marker_set', 'start-gm', { key: 'current_turn', value: 'solo-sam' });
+  stState = await getState(tst);
+  assert(stState.started === true, 'the GM\'s first turn marker starts the game (ever-started from here on)');
+  r = await req('POST', `/api/tables/${tst}/start`, { actor: 'solo-sam', idempotencyKey: 'start-3' });
+  assert(r.status === 400, 'a press after the game has started is refused');
+  await send(tst, 'marker_set', 'start-gm', { key: 'winner', value: 'solo-sam' });
+  await send(tst, 'marker_set', 'start-gm', { key: 'current_turn', value: null });
+  stState = await getState(tst);
+  assert(stState.markers.current_turn === null && stState.started === true && stState.finished === true,
+    'the ending ruling cleared current_turn, and the table still reads started + finished — never fresh again');
+  {
+    const dir = (await req('GET', '/api/tables')).data.tables;
+    const row = dir.find((x) => x.tableId === tst);
+    assert(row && row.started === true && row.finished === true,
+      'the directory row of the finished table carries started + finished');
+  }
+  r = await req('POST', `/api/tables/${tst}/start`, { actor: 'solo-sam', idempotencyKey: 'start-4' });
+  assert(r.status === 400, 'a press on a finished table is refused');
+
+  // --- Setup editor chunk 3: play mode + publish (18 Dec 2026) -----------------
+  // A saved draft plays as a marked preview table; publishing the
+  // draft makes it the setup new tables resolve, until revert.
+  // Existing tables never change either way. (Runs late: the publish
+  // below briefly changes what tic-tac-toe creation resolves, and
+  // the revert restores it before the file ends.)
+  const edHtml = await reqText('/editor.html');
+  assert(edHtml.status === 200 && edHtml.text.includes('id="editor-play"') && edHtml.text.includes('id="editor-publish"') && edHtml.text.includes('id="editor-unpublish"'),
+    'the served editor page carries the play, publish and unpublish actions');
+  const edJs = await reqText('/editor.js');
+  assert(edJs.status === 200 && edJs.text.includes('/play') && edJs.text.includes('/api/setup-overrides/'),
+    'the served editor wires play mode and publish to their routes');
+  const tttFull = await req('GET', '/api/setups/tic-tac-toe');
+  const tttDraft = JSON.parse(JSON.stringify(tttFull.data.setup));
+  tttDraft.events
+    .find((ev) => ev.type === 'component_added' && ev.payload.component.id === 'x-supply')
+    .payload.component.displayName = 'Crosses Jar';
+  r = await req('PUT', '/api/setup-drafts/tic-tac-toe', { username: 'e2e-editor', draft: tttDraft });
+  assert(r.status === 200, 'the e2e editor draft saves');
+  r = await req('POST', '/api/setup-drafts/tic-tac-toe/play', { username: 'e2e-editor' });
+  assert(r.status === 201 && r.data.preview === true, 'play mode creates a preview table from the draft');
+  const previewState = await getState(r.data.tableId);
+  assert(previewState.preview === true && previewState.setupName === 'Preview — Tic-Tac-Toe' && previewState.gmMode === false &&
+    previewState.seats[0].username === 'e2e-editor' &&
+    previewState.components.find((c) => c.id === 'x-supply').displayName === 'Crosses Jar',
+    'the preview table is marked, titled, GM-free, auto-seated, and carries the draft');
+  const prePub = await req('POST', '/api/tables', { setupId: 'tic-tac-toe' });
+  const prePubState = await getState(prePub.data.tableId);
+  assert(!prePubState.components.find((c) => c.id === 'x-supply').displayName && !prePubState.preview,
+    'a table created before publish uses the bundled setup, unmarked');
+  r = await req('POST', '/api/setup-overrides/tic-tac-toe', { username: 'e2e-editor' });
+  assert(r.status === 200 && r.data.byUser === 'e2e-editor', 'publish promotes the saved draft');
+  const postPub = await req('POST', '/api/tables', { setupId: 'tic-tac-toe' });
+  const postPubState = await getState(postPub.data.tableId);
+  assert(postPubState.components.find((c) => c.id === 'x-supply').displayName === 'Crosses Jar',
+    'a table created after publish snapshots the published version');
+  const prePubAgain = await getState(prePub.data.tableId);
+  assert(canon(stateShape(prePubAgain)) === canon(stateShape(prePubState)),
+    'the pre-publish table is unchanged by the publish');
+  r = await req('DELETE', '/api/setup-overrides/tic-tac-toe', { username: 'e2e-editor' });
+  assert(r.status === 200 && r.data.reverted === true, 'revert removes the published override');
+  const postRev = await req('POST', '/api/tables', { setupId: 'tic-tac-toe' });
+  const postRevState = await getState(postRev.data.tableId);
+  assert(!postRevState.components.find((c) => c.id === 'x-supply').displayName,
+    'a table created after revert uses the bundled setup again');
+  r = await req('DELETE', '/api/setup-drafts/tic-tac-toe', { username: 'e2e-editor' });
+  assert(r.status === 200, 'the e2e editor draft cleans up');
 
   // Served wiring: the client's poll is the sync read with the backoff.
   const appJsSync = await reqText('/app.js');

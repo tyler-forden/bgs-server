@@ -108,6 +108,7 @@ function fireClick(el) {
 const {
   pieceEl, supplyPieceEl, supplyRowEl, pieceColor, isCardData, boardComponentEl, placedOnBoard, BOARD_UNIT,
   zoneComponentEl, gridComponentEl, isCardZone, tightCardLayout, CARD_W, CARD_H, CARD_PAD, CARD_GAP, hasZonePosition,
+  zonePadPx, zoneDeclaresPad,
   poolColorOf, tightCardColumnLayout, FAN_STEP_FULL, FAN_MIN_STEP, cardStackLayout, STACK_STEP, frameEl, frameTitleText,
   dropTargetFor, ghostPieceEl, cardColor, lightTint, isPlayingCardData, zoneTitleText,
   sortValueAt, compareBySort, sortedPieces,
@@ -115,6 +116,7 @@ const {
   isDieData, dieFaceLabel, dieFaceOf,
   scorecardEl, scorecardSum, scorecardSumText, scorecardCellNumber,
   counterTileEl, seatSymbols, legendItems, turnPillText, statusText,
+  boardColorOf, canvasColorOf, canvasImageOf, CANVAS_DEFAULT,
 } = await import('../web/render.js');
 
 // --- Image pieces ------------------------------------------------------------
@@ -228,17 +230,75 @@ assert(zoomedSurface.style.transform === 'translate(5px, 7px) scale(1.5)',
 const zoomLevel = findAll(zoomedEl, (n) => n.classList.contains('board-zoom-level'))[0];
 assert(zoomLevel && zoomLevel.textContent === '150%', 'the zoom level label follows the transform');
 
+// --- The canvas colour (Tyler, 18 Dec 2026) --------------------------------------
+// The surface declaration — Tyler's "mat" — lives at the SETUP
+// level (`canvasColor`, with an optional `canvasImage` over it);
+// undeclared, the canvas is CREAM #f3eddc — the colour the boards
+// rendered in before the colour was customisable (felt green held
+// the default for a few hours and was reverted the same day). The
+// surface paints in the resolved colour and the viewport around
+// it matches, so board and surround read as one continuous table
+// surface. A board's own `color` is the LEGACY form of the
+// declaration (it was the home for a few hours): still read, under
+// the setup colour, so a draft that carries one loses nothing.
+assert(CANVAS_DEFAULT === '#f3eddc', 'the undeclared canvas colour is cream #f3eddc');
+assert(boardColorOf(canvasBoard) === CANVAS_DEFAULT,
+  'a board declaring no colour resolves to cream');
+assert(boardColorOf({ ...canvasBoard, color: '#7a2233' }) === '#7a2233',
+  'a declared board colour wins over the cream default');
+assert(boardColorOf({ ...canvasBoard, color: '' }) === CANVAS_DEFAULT,
+  'an empty board colour declaration falls back to cream');
+assert(boardEl.style.background === CANVAS_DEFAULT &&
+  surface.style.backgroundColor === CANVAS_DEFAULT,
+  'the undeclared board paints its viewport and its surface in cream');
+{
+  const redEl = boardComponentEl({ ...canvasBoard, color: '#7a2233' }, [placedZone], emptyView);
+  const redSurface = findAll(redEl, (n) => n.classList.contains('board-surface'))[0];
+  assert(redEl.style.background === '#7a2233' && redSurface.style.backgroundColor === '#7a2233',
+    'a board declaring a (legacy) colour paints its viewport and its surface in that colour');
+}
+// The resolution order: setup colour → board legacy colour → cream.
+assert(canvasColorOf('#123456', { ...canvasBoard, color: '#7a2233' }) === '#123456',
+  'the setup-level canvas colour wins over a board\'s legacy colour');
+assert(canvasColorOf(undefined, { ...canvasBoard, color: '#7a2233' }) === '#7a2233',
+  'with no setup colour, a board\'s legacy colour still resolves (the fallback)');
+assert(canvasColorOf('', canvasBoard) === CANVAS_DEFAULT && canvasColorOf(undefined, undefined) === CANVAS_DEFAULT,
+  'with neither declared, the canvas colour is cream');
+assert(canvasImageOf(undefined) === null && canvasImageOf('') === null &&
+  canvasImageOf('data:image/png;base64,xx') === 'data:image/png;base64,xx',
+  'the canvas image resolves only from a non-empty setup declaration');
+{
+  // The setup colour reaches the surface through the host's env.
+  const envEl = boardComponentEl(canvasBoard, [placedZone], emptyView, { canvasColor: '#123456' });
+  const envSurface = findAll(envEl, (n) => n.classList.contains('board-surface'))[0];
+  assert(envEl.style.background === '#123456' && envSurface.style.backgroundColor === '#123456',
+    'a setup colour passed by the host paints viewport and surface');
+}
+{
+  // Image + colour together: the image covers the canvas itself,
+  // the colour frames it (viewport, and the surface underneath).
+  const imgEl = boardComponentEl(canvasBoard, [placedZone], emptyView,
+    { canvasColor: '#123456', canvasImage: 'data:image/png;base64,xx' });
+  const imgSurface = findAll(imgEl, (n) => n.classList.contains('board-surface'))[0];
+  assert(imgSurface.style.backgroundImage.includes('data:image/png;base64,xx') &&
+    imgSurface.style.backgroundColor === '#123456' &&
+    imgEl.style.background === '#123456',
+    'a setup image paints the surface while its colour frames the canvas');
+}
+
 // --- Tight card zones ------------------------------------------------------------
-// On a board, a zone that holds cards frames itself tight around them at
-// card size; the declared `at` rect is only a maximum. Off a board, and
-// for non-card zones, rendering is unchanged.
-const ONE_CARD_W = `${CARD_PAD * 2 + CARD_W}px`;
-const ONE_CARD_H = `${CARD_PAD * 2 + CARD_H}px`;
+// On a board, a zone that holds cards lines them up in a neat row inside
+// its declared slot; the frame is the slot at all times — a zone's size
+// comes from its own declaration alone, never from its contents (Tyler,
+// 18 Dec 2026: no authority — zone and contents are independent). Off a
+// board, and for non-card zones, rendering is unchanged. The layout
+// function below still reports the row's own extent and step — the
+// arrangement math the row is placed with.
 assert(tightCardLayout(1, 500).width === CARD_PAD * 2 + CARD_W &&
   tightCardLayout(1, 500).height === CARD_PAD * 2 + CARD_H,
-  'tight layout: one card frames at exactly card size plus padding');
+  'tight layout: one card\'s row extent is exactly card size plus padding');
 assert(tightCardLayout(0, 500).width === CARD_PAD * 2 + CARD_W,
-  'tight layout: an empty zone still frames one card (the drop target)');
+  'tight layout: an empty row still spans one card (the drop target)');
 assert(tightCardLayout(3, 500).width === CARD_PAD * 2 + CARD_W + 2 * (CARD_W + 6),
   'tight layout: a row of cards spreads at full card spacing while it fits');
 {
@@ -246,7 +306,7 @@ assert(tightCardLayout(3, 500).width === CARD_PAD * 2 + CARD_W + 2 * (CARD_W + 6
   assert(fanned.width <= 300 && fanned.width > CARD_PAD * 2 + CARD_W && fanned.step < CARD_W,
     'tight layout: a long row fans (shrinking step) to stay inside its maximum width');
   assert(tightCardLayout(100, 200).width === 200,
-    'tight layout: the frame never exceeds its declared maximum, however many cards');
+    'tight layout: the row never exceeds its declared maximum, however many cards');
 }
 assert(isCardZone({ holds: 'card' }, []) && !isCardZone({}, []) &&
   isCardZone({}, [card]) && !isCardZone({}, [emerald]),
@@ -276,15 +336,16 @@ const slotOf = (id) => findAll(tightBoardEl, (n) => n.classList.contains('board-
   .find((s) => s.dataset.componentId === id);
 const emptyZoneEl = zoneElOf(slotOf('slot-e'));
 assert(emptyZoneEl.classList.contains('zone-tight') &&
-  emptyZoneEl.style.width === ONE_CARD_W && emptyZoneEl.style.height === ONE_CARD_H,
-  'an empty designated card slot on a board renders as one card-sized outline');
+  emptyZoneEl.style.width === '116px' && emptyZoneEl.style.height === '164px',
+  'an empty designated card slot on a board renders at its declared slot size');
 const filledZoneEl = zoneElOf(slotOf('slot-f'));
-assert(filledZoneEl.classList.contains('zone-tight') && filledZoneEl.style.width === ONE_CARD_W,
-  'a board slot holding one card frames it at exactly card size (known from the card data alone)');
+assert(filledZoneEl.classList.contains('zone-tight') && filledZoneEl.style.width === '116px' &&
+  filledZoneEl.style.height === '164px',
+  'a board slot holding one card keeps the same declared box (known from the card data alone)');
 const boughtEl = zoneElOf(slotOf('bought'));
 assert(boughtEl.classList.contains('zone-tight') &&
-  boughtEl.style.width === `${CARD_PAD * 2 + CARD_W + 4 * (CARD_W + 6)}px`,
-  'an accumulating card zone frames the row of cards actually in it');
+  boughtEl.style.width === '620px' && boughtEl.style.height === '164px',
+  'an accumulating card zone keeps its declared box however many cards land in it');
 const boughtCards = findAll(boughtEl, (n) => n.classList.contains('card'));
 assert(boughtCards.length === 5 && boughtCards[1].style.left === `${CARD_PAD + CARD_W + 6}px`,
   'cards in a tight zone line up in a neat row at card spacing');
@@ -294,6 +355,68 @@ assert(!tokenZoneEl.classList.contains('zone-tight') && !tokenZoneEl.style.width
 const offBoard = zoneElOf(zoneComponentEl(filledSlot, tightView));
 assert(!offBoard.classList.contains('zone-tight'),
   'the same card zone off a board keeps the stacked (non-tight) rendering');
+
+// --- Zone size independence (regression) ---------------------------------------
+// No authority: a zone's rendered size comes from its own declaration
+// alone and an item's from its own — adding or removing an item changes
+// NEITHER (Tyler, 18 Dec 2026). Before the fix the tight frame hugged
+// its contents: an accumulating card zone grew card by card (98px at
+// one card, 282px at five in a 300px slot), a contents-inferred zone
+// flipped from its slot size to the hug on the first card, and the
+// Splendor nobles row shrank from 282px to 190px when a noble left.
+// Here every board zone kind is filled one item at a time and its box
+// is measured at every step.
+{
+  const slot = { w: 300, h: 200 };
+  const boxOf = (comp, pieces) => {
+    const wrap = zoneComponentEl(comp,
+      { piecesAt: (id) => (id === comp.id ? pieces : []), ghostsAt: () => [], removedAt: () => [], seats: [] },
+      null, { slot });
+    const zone = zoneElOf(wrap);
+    return {
+      w: zone.style.width || `${slot.w}px`,
+      h: zone.style.height || `${slot.h}px`,
+      tight: zone.classList.contains('zone-tight'),
+      cardBoxes: findAll(zone, (n) => n.classList.contains('piece'))
+        .map((el) => `${el.style.width || ''}x${el.style.height || ''}`),
+    };
+  };
+  const kinds = [
+    ['a designated card zone (tight frame)', { kind: 'zone', id: 'rk-tight', label: 'Tight', holds: 'card' },
+      (i) => ({ ...card, id: `rk-t-${i}`, location: { component: 'rk-tight' } })],
+    ['a contents-inferred card zone', { kind: 'zone', id: 'rk-inf', label: 'Inferred' },
+      (i) => ({ ...card, id: `rk-i-${i}`, location: { component: 'rk-inf' } })],
+    ['a vertical fan zone', { kind: 'zone', id: 'rk-fan', label: 'Fan', fan: 'vertical' },
+      (i) => ({ ...card, id: `rk-f-${i}`, location: { component: 'rk-fan' } })],
+    ['a vertical stack zone', { kind: 'zone', id: 'rk-stack', label: 'Stack', stack: 'vertical' },
+      (i) => ({ ...card, id: `rk-s-${i}`, location: { component: 'rk-stack' } })],
+    ['a plain flow-grid zone', { kind: 'zone', id: 'rk-grid', label: 'Grid' },
+      (i) => ({ ...emerald, id: `rk-g-${i}`, location: { component: 'rk-grid' } })],
+  ];
+  for (const [label, comp, make] of kinds) {
+    const pieces = [];
+    const boxes = [];
+    for (let n = 0; n <= 5; n++) {
+      boxes.push(boxOf(comp, pieces));
+      pieces.push(make(n));
+    }
+    assert(boxes.every((b) => b.w === '300px' && b.h === '200px'),
+      `${label} renders at its declared slot size at every count 0-5 (got ${boxes.map((b) => `${b.w}x${b.h}`).join(', ')})`);
+    assert(boxes.slice(1).every((b) => b.cardBoxes.every((s) => s === 'x')),
+      `${label}: its items carry no zone-derived size of their own`);
+  }
+  // The tray's empty-header exception: a dice tray (title suppressed)
+  // must not gain a header element when a die lands in it — in a board
+  // slot the header's strip comes out of the zone's own height.
+  const trayComp = { kind: 'zone', id: 'rk-tray', label: 'Tray', tray: true, title: false };
+  const die = { id: 'rk-d1', kind: 'die', label: 'D6', face: 3, faces: [1, 2, 3, 4, 5, 6], location: { component: 'rk-tray' } };
+  const trayTitles = (pieces) => findAll(
+    zoneComponentEl(trayComp,
+      { piecesAt: (id) => (id === 'rk-tray' ? pieces : []), ghostsAt: () => [], removedAt: () => [], seats: [] }),
+    (n) => n.classList.contains('component-title')).length;
+  assert(trayTitles([]) === 0 && trayTitles([die]) === 0,
+    'a dice tray with a suppressed title grows no header when a die lands in it');
+}
 
 // --- Zone auto-arrangement -----------------------------------------------------
 // Pieces that arrive in a zone WITHOUT an in-zone position (no x/y
@@ -352,6 +475,139 @@ assert(!!poolZoneEl && !poolZoneEl.classList.contains('zone-tight') &&
   findAll(poolZoneEl, (n) => n.classList.contains('zone-grid')).length === 1,
   'on a board, a gem pool zone arranges its tokens in the grid (not a tight card frame)');
 
+// --- Zone internal padding (`pad`) and border placement (`border`) -------------
+// A zone may declare `pad` — internal padding in board units, the
+// inset between its edge and the items LAID OUT inside it (the tight
+// card frame, the fans, the stack, the flow grid). Declared, it
+// replaces the built-in default inset; undeclared, every layout runs
+// with the default and renders exactly as before. Positioned pieces
+// are exempt — they keep their spots. A zone may also declare
+// `border: 'front'` to draw its border OVER its contents (an overlay
+// ring appended as the zone's last child); undeclared and 'behind'
+// render the element's own border under the contents, as always.
+assert(JSON.stringify(tightCardLayout(4, 300)) === JSON.stringify(tightCardLayout(4, 300, CARD_PAD)) &&
+  JSON.stringify(tightCardColumnLayout(4, 300)) === JSON.stringify(tightCardColumnLayout(4, 300, CARD_PAD)) &&
+  JSON.stringify(cardStackLayout(4)) === JSON.stringify(cardStackLayout(4, CARD_PAD)),
+  'the card layouts with no pad argument are the layouts at the default pad (undeclared renders identically)');
+assert(tightCardLayout(1, 500, 24).width === 24 * 2 + CARD_W &&
+  tightCardLayout(1, 500, 24).height === 24 * 2 + CARD_H,
+  'a declared pad replaces the tight frame inset');
+assert(tightCardColumnLayout(3, 1000, 24).height === 24 * 2 + CARD_H + 2 * FAN_STEP_FULL &&
+  cardStackLayout(2, 24).height === 24 * 2 + 2 * CARD_H + CARD_GAP,
+  'a declared pad replaces the fan and stack insets');
+assert(zonePadPx({}) === CARD_PAD && zonePadPx({ pad: 0.5 }) === 0.5 * BOARD_UNIT &&
+  zonePadPx({ pad: 0 }) === 0 && zonePadPx({ pad: -2 }) === CARD_PAD &&
+  zonePadPx({ pad: 'wide' }) === CARD_PAD && zoneDeclaresPad({ pad: 0 }) && !zoneDeclaresPad({}),
+  'zonePadPx: board units to px, a declared 0 honoured, invalid values fall back to the default');
+
+const padBoard = { kind: 'board', id: 'tb-pad', label: 'Pad board', width: 16, height: 8 };
+const shopSlot = (extra) => ({
+  kind: 'zone', id: 'shop-p', label: 'Shop slot', holds: 'card',
+  at: { x: 0, y: 0, w: 2.5, h: 3.5 }, ...extra,
+});
+const shopElOf = (zone) => {
+  const el = boardComponentEl(padBoard, [padBoard, zone],
+    viewWith({ 'shop-p': [inZone(card, 'shop-p', 0)] }));
+  const slot = findAll(el, (n) => n.classList.contains('board-slot'))
+    .find((s) => s.dataset.componentId === 'shop-p');
+  return zoneElOf(slot);
+};
+const shopDefaultEl = shopElOf(shopSlot({}));
+const shopDefaultCard = findAll(shopDefaultEl, (n) => n.classList.contains('card'))[0];
+assert(shopDefaultEl.style.width === `${2.5 * BOARD_UNIT - 4}px` &&
+  shopDefaultEl.style.height === `${3.5 * BOARD_UNIT - 4}px` &&
+  shopDefaultCard.style.left === `${CARD_PAD}px` &&
+  shopDefaultCard.style.top === `${CARD_PAD}px`,
+  'an undeclared shop slot insets its card by the built-in default (the frame is the slot)');
+const shopPadEl = shopElOf(shopSlot({ pad: 0.5 }));
+const shopPadCard = findAll(shopPadEl, (n) => n.classList.contains('card'))[0];
+assert(shopPadEl.style.width === `${2.5 * BOARD_UNIT - 4}px` && shopPadEl.style.height === `${3.5 * BOARD_UNIT - 4}px` &&
+  shopPadCard.style.left === '24px' && shopPadCard.style.top === '24px',
+  'pad: 0.5 insets the shop card by half a board unit (24px) instead — the frame stays its slot');
+
+const fanElOf = (zone, count) => {
+  const cards = Array.from({ length: count }, (_, i) => inZone(card, zone.id, i));
+  const el = boardComponentEl(padBoard, [padBoard, zone], viewWith({ [zone.id]: cards }));
+  const slot = findAll(el, (n) => n.classList.contains('board-slot'))
+    .find((s) => s.dataset.componentId === zone.id);
+  return zoneElOf(slot);
+};
+const fanBase = { kind: 'zone', id: 'fan-p', label: 'Fan', holds: 'card', fan: 'vertical', at: { x: 0, y: 0, w: 2.4, h: 6 } };
+const fanDefaultCards = findAll(fanElOf(fanBase, 2), (n) => n.classList.contains('card'));
+assert(fanDefaultCards[0].style.left === '13px' && fanDefaultCards[0].style.top === `${CARD_PAD}px` &&
+  fanDefaultCards[1].style.top === `${CARD_PAD + FAN_STEP_FULL}px`,
+  'an undeclared vertical fan cascades from the built-in default inset');
+const fanPadCards = findAll(fanElOf({ ...fanBase, pad: 0.5 }, 2), (n) => n.classList.contains('card'));
+assert(fanPadCards[0].style.left === '24px' && fanPadCards[0].style.top === '24px' &&
+  fanPadCards[1].style.top === `${24 + FAN_STEP_FULL}px`,
+  'pad: 0.5 moves the vertical fan cascade in by half a board unit');
+const stackBase = { kind: 'zone', id: 'stack-p', label: 'Stack', holds: 'card', stack: 'vertical', at: { x: 0, y: 0, w: 2.4, h: 8.25 } };
+const stackDefaultCards = findAll(fanElOf(stackBase, 2), (n) => n.classList.contains('card'));
+assert(stackDefaultCards[0].style.top === `${CARD_PAD}px` &&
+  stackDefaultCards[1].style.top === `${CARD_PAD + STACK_STEP}px`,
+  'an undeclared vertical stack starts at the built-in default inset');
+const stackPadCards = findAll(fanElOf({ ...stackBase, pad: 0.5 }, 2), (n) => n.classList.contains('card'));
+assert(stackPadCards[0].style.top === '24px' &&
+  stackPadCards[1].style.top === `${24 + STACK_STEP}px`,
+  'pad: 0.5 moves the vertical stack in by half a board unit');
+
+assert(!grid.style.padding, 'an undeclared zone\'s flow grid carries no inline padding (the CSS default stands)');
+const padPoolEl = zoneElOf(zoneComponentEl(
+  { kind: 'zone', id: 'pool-p', label: 'Padded pool', pad: 0.25 },
+  { piecesAt: (id) => (id === 'pool-p' ? [{ ...emerald, id: 'pp1', location: { component: 'pool-p' } }] : []),
+    ghostsAt: () => [], removedAt: () => [] }));
+const padGrid = findAll(padPoolEl, (n) => n.classList.contains('zone-grid'))[0];
+assert(!!padGrid && padGrid.style.padding === '12px',
+  'pad: 0.25 insets the flow grid by a quarter board unit (12px)');
+const padFieldEl = zoneElOf(zoneComponentEl(
+  { kind: 'zone', id: 'field-p', label: 'Field', pad: 1 },
+  { piecesAt: () => [{ ...emerald, id: 'pf1', location: { component: 'field-p', x: 0.3, y: 0.35 } }],
+    ghostsAt: () => [], removedAt: () => [] }));
+const padFieldPiece = findAll(padFieldEl, (n) => n.classList.contains('piece'))[0];
+assert(padFieldPiece.style.left === '30%' && padFieldPiece.style.top === '35%',
+  'a piece carrying its own position keeps its spot exactly in a padded zone (padding governs laid-out items only)');
+
+const isOverlay = (n) => n.classList.contains('zone-border-overlay');
+assert(findAll(poolEl, isOverlay).length === 0 && !poolEl.classList.contains('zone-border-front'),
+  'an undeclared zone has no border overlay — its border sits under its contents, as always');
+const behindEl = zoneElOf(zoneComponentEl({ kind: 'zone', id: 'bz-b', label: 'Behind', border: 'behind' }, viewWith({})));
+assert(findAll(behindEl, isOverlay).length === 0 && !behindEl.classList.contains('zone-border-front'),
+  'border: "behind" renders exactly like undeclared');
+const frontEl = zoneElOf(zoneComponentEl({ kind: 'zone', id: 'bz-f', label: 'Front', border: 'front' }, viewWith({})));
+const frontRings = findAll(frontEl, isOverlay);
+assert(frontRings.length === 1 && frontEl.classList.contains('zone-border-front') &&
+  frontEl.children[frontEl.children.length - 1] === frontRings[0],
+  'border: "front" appends the overlay ring as the zone\'s last child — it paints over every piece');
+const shopFrontEl = shopElOf(shopSlot({ border: 'front' }));
+assert(findAll(shopFrontEl, isOverlay).length === 1,
+  'border: "front" rings a board slot zone too (the tight frame path)');
+const shopBehindEl = shopElOf(shopSlot({ border: 'behind' }));
+assert(findAll(shopBehindEl, isOverlay).length === 0 && !shopBehindEl.classList.contains('zone-border-front'),
+  'border: "behind" on a board slot zone appends no ring either — the tight frame\'s contents paint over its border');
+
+// --- Zone rendering mode (`contains`) -------------------------------------------
+// A zone's mode (Tyler, 18 Dec 2026): undeclared, the zone is
+// GUIDANCE — its items paint over it and may spill past its edge
+// whole; the renderer stamps NO clipping class and no zone rule
+// cuts them (the computed clip itself is pinned in
+// clientcascade.test.js, which loads the real stylesheet).
+// `contains: true` opts into the other mode: the zone carries
+// .zone-contains, whose overflow rule cuts its items at its edge —
+// on every render path, stamped once in zoneComponentEl.
+assert(!shopDefaultEl.classList.contains('zone-contains') &&
+  !zoneElOf(zoneComponentEl({ kind: 'zone', id: 'md-g', label: 'Guide' }, viewWith({}))).classList.contains('zone-contains'),
+  'an undeclared zone carries no contains class — it is guidance, on the tight path and the generic path alike');
+assert(!zoneElOf(zoneComponentEl({ kind: 'zone', id: 'md-f', label: 'False', contains: false }, viewWith({}))).classList.contains('zone-contains'),
+  'contains: false renders exactly like undeclared (guidance)');
+const containsGenericEl = zoneElOf(zoneComponentEl({ kind: 'zone', id: 'md-c', label: 'Box', contains: true }, viewWith({})));
+assert(containsGenericEl.classList.contains('zone-contains'),
+  'contains: true stamps the contains class on the generic path');
+assert(shopElOf(shopSlot({ contains: true })).classList.contains('zone-contains'),
+  'contains: true stamps the contains class on the tight frame path');
+assert(fanElOf({ ...fanBase, contains: true }, 2).classList.contains('zone-contains') &&
+  fanElOf({ ...stackBase, contains: true }, 2).classList.contains('zone-contains'),
+  'contains: true stamps the contains class on the fan and stack paths too — one switch, every path');
+
 // --- Zone sort order ---------------------------------------------------------
 // A zone may declare `sort` — an ordered list of keys read from each
 // piece's data (plain field paths, dotted paths, or { key, order } when
@@ -401,6 +657,28 @@ const mkCard = (id, gem, points, tier) => ({
   // Numeric keys compare numerically, not lexically.
   assert(compareBySort({ points: 10 }, { points: 9 }, ['points']) > 0,
     'numeric sort keys compare numerically (10 after 9)');
+}
+// Arrival order: a zone may declare `sort: 'arrival'` in place of a key
+// list — its pieces line up in the order they arrived in the zone,
+// oldest first, so the newest arrival takes the last place (a fan's
+// front). The order is not piece data: the view's arrivalRank lookup
+// supplies it (the live page derives it from the ledger). A piece the
+// lookup has no rank for settles after every ranked piece, in its given
+// order among its fellow unranked; a view with no lookup at all leaves
+// the given order standing.
+{
+  const arr = [mkCard('a1', 'ruby', 1, 1), mkCard('a2', 'ruby', 3, 3), mkCard('a3', 'ruby', 2, 2)];
+  const ranks = new Map([['a1', 30], ['a2', 10], ['a3', 20]]);
+  const rankOf = (p) => ranks.get(p.id);
+  assert(sortedPieces(arr, 'arrival', rankOf).map((p) => p.id).join(',') === 'a2,a3,a1',
+    "sortedPieces with 'arrival' orders by the view's arrival ranks, oldest first, newest last");
+  assert(arr.map((p) => p.id).join(',') === 'a1,a2,a3',
+    "the 'arrival' order returns a new array — the stored order is never mutated");
+  assert(sortedPieces(arr, 'arrival').map((p) => p.id).join(',') === 'a1,a2,a3',
+    "with no arrival ranks on the view, an 'arrival' zone keeps its given order");
+  const withFresh = [...arr, mkCard('a4', 'ruby', 0, 1)];
+  assert(sortedPieces(withFresh, 'arrival', rankOf).map((p) => p.id).join(',') === 'a2,a3,a1,a4',
+    'a piece the view has no rank for (a local fold placed it) settles after the ranked pieces — it is the newest');
 }
 // Grid application: unpositioned pieces in a sorted zone line up in the
 // declared order; a positioned piece keeps its spot outside the grid.
@@ -1148,6 +1426,48 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
     'a row without a hint renders exactly as before: the bare label, no hint element');
 }
 
+// --- Scorecard fold --------------------------------------------------------------
+// The card's header is a fold toggle: the whole body folds away under
+// the bar, leaving just the header. The starting state is env's call
+// (scorecardOpen; default open), and a tap flips the built card in
+// place and reports the new state through env.scorecardFoldToggled,
+// so the owner (the live table) can keep the viewer's choice across
+// re-renders.
+{
+  const seats = [
+    { id: 'P1', label: 'Player 1', username: 'Tyler' },
+    { id: 'P2', label: 'Player 2', username: null },
+  ];
+  const foldCard = {
+    kind: 'scorecard', id: 'card3', label: 'Scores',
+    rows: [{ id: 'ones', label: 'Ones' }, { id: 'total', label: 'Total', sum: true }],
+    cells: { ones: { P1: '3' } },
+  };
+  const headOf = (el) => findAll(el, (n) => n.classList && n.classList.contains('scorecard-head'))[0];
+  const tableOf = (el) => findAll(el, (n) => n.classList && n.classList.contains('scorecard'))[0];
+  const labelOf = (el) => findAll(el, (n) => n.classList && n.classList.contains('scorecard-head-label'))[0];
+
+  const elOpen = scorecardEl(foldCard, { seats }, {});
+  assert(headOf(elOpen) && labelOf(elOpen).textContent === 'Scores' &&
+    tableOf(elOpen).hidden === false && headOf(elOpen).classList.contains('open'),
+    'with no env say-so the card starts expanded under its Scores header, as cards always have');
+
+  let reported = null;
+  const elShut = scorecardEl(foldCard, { seats }, {
+    scorecardOpen: () => false,
+    scorecardFoldToggled: (comp, open) => { reported = { comp, open }; },
+  });
+  assert(tableOf(elShut).hidden === true && !headOf(elShut).classList.contains('open'),
+    'env.scorecardOpen starting shut folds the whole body away, leaving just the header bar');
+  for (const fn of headOf(elShut).listeners.click || []) fn({ target: headOf(elShut) });
+  assert(tableOf(elShut).hidden === false && headOf(elShut).classList.contains('open') &&
+    reported && reported.comp === foldCard && reported.open === true,
+    'tapping the header opens the card in place and reports (scorecard, open) through env');
+  for (const fn of headOf(elShut).listeners.click || []) fn({ target: headOf(elShut) });
+  assert(tableOf(elShut).hidden === true && reported && reported.open === false,
+    'tapping it again folds the card away and reports the shut state');
+}
+
 // --- Pool colour, vertical fan, title suppression ---------------------------
 // Three generic display declarations (16 Dec 2026), all config data:
 //   - `color` declared on a supply/zone component itself — and only
@@ -1269,6 +1589,40 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
   assert(emptyFanZoneEl.classList.contains('zone-fan-vertical') &&
     emptyFanZoneEl.style.height === `${6 * BOARD_UNIT - 4}px`,
     'an EMPTY fan zone in a slot renders at the slot\'s full height — no collapsed gap');
+
+  // The arrival fan (Tyler, 17 Dec 2026): a fan zone declaring
+  // `sort: 'arrival'` lays its cards out in arrival order — oldest at
+  // the top of the cascade, the newest arrival at the fan's front (the
+  // bottom, stacked last so nothing overlaps it: fully visible, cost
+  // and all) — whatever order the state happens to list them in and
+  // whatever their points say. The ranks ride on the view; without
+  // them the zone keeps its given order (the gallery's fixtures).
+  const arrFanComp = {
+    kind: 'zone', id: 'fan-arr', label: 'Bought', holds: 'card', fan: 'vertical',
+    sort: 'arrival', at: { x: 0, y: 0, w: 2.4, h: 6 },
+  };
+  const arrCards = [0, 1, 2].map((i) => ({
+    ...card, id: `ac${i}`, points: [3, 1, 2][i], location: { component: 'fan-arr' },
+  }));
+  const arrRanks = new Map([['ac0', 20], ['ac1', 30], ['ac2', 10]]);
+  const arrView = {
+    piecesAt: (id) => (id === 'fan-arr' ? arrCards : []),
+    ghostsAt: () => [], removedAt: () => [],
+    arrivalRank: (p) => arrRanks.get(p.id),
+  };
+  const arrFanEl = zoneElOf(findAll(
+    boardComponentEl(fanBoard, [fanBoard, arrFanComp], arrView),
+    (n) => n.classList.contains('board-slot'))[0]);
+  const arrEls = findAll(arrFanEl, (n) => n.classList.contains('card'));
+  assert(arrEls.map((el) => el.title).join(',') === 'ac2,ac0,ac1' &&
+    arrEls.map((el) => el.style.top).join('|') ===
+      [`${CARD_PAD}px`, `${CARD_PAD + FAN_STEP_FULL}px`, `${CARD_PAD + 2 * FAN_STEP_FULL}px`].join('|'),
+    'an arrival fan cascades oldest at the top to newest at the bottom — the latest arrival at the front, fully visible');
+  const arrNoRankEl = zoneElOf(findAll(
+    boardComponentEl(fanBoard, [fanBoard, arrFanComp], viewWith({ 'fan-arr': arrCards })),
+    (n) => n.classList.contains('board-slot'))[0]);
+  assert(findAll(arrNoRankEl, (n) => n.classList.contains('card')).map((el) => el.title).join(',') === 'ac0,ac1,ac2',
+    'an arrival fan on a view with no arrival ranks keeps the given order');
 
   const bareView = { piecesAt: () => [], ghostsAt: () => [], removedAt: () => [] };
   const suppressed = zoneComponentEl({ kind: 'zone', id: 'z1', label: 'Hidden title', title: false }, bareView);
@@ -1461,7 +1815,7 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
   // FULL card size in the declared sort order, each wholly visible,
   // under the on-zone title's strip when one is declared. The step is
   // a constant — it never shrinks to fit, so a stack taller than its
-  // frame clips at the frame's bottom instead of overlapping.
+  // frame runs past the frame's bottom instead of overlapping.
   const emptyStack = cardStackLayout(0);
   assert(emptyStack.height === CARD_PAD * 2 + CARD_H && emptyStack.step === STACK_STEP &&
     STACK_STEP === CARD_H + CARD_GAP,
@@ -1499,8 +1853,8 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
 
   // The step never shrinks: five cards in a shorter slot keep the
   // full-card step and the frame keeps the slot's height — the lower
-  // cards clip at the frame's bottom (the .zone-tight overflow rule)
-  // rather than overlapping.
+  // cards run past the frame's bottom (guidance: they show whole
+  // beyond it) rather than overlapping.
   const tallStackComp = { ...stackZoneComp, id: 'stack-tall', title: false, at: { x: 0, y: 0, w: 2.4, h: 6 } };
   const tallCards = [0, 1, 2, 3, 4].map((pts, i) => ({
     ...card, id: `st${i}`, points: pts, location: { component: 'stack-tall' },
@@ -1512,7 +1866,7 @@ const heldDrag = { kind: 'piece', pieceId: 'held-piece' };
     tallEls.map((el) => el.style.top).join('|') ===
       [0, 1, 2, 3, 4].map((i) => `${CARD_PAD + i * STACK_STEP}px`).join('|') &&
     tallZoneEl.style.height === `${6 * BOARD_UNIT - 4}px`,
-    'an over-full stack keeps the full-card step and the slot height — cards clip, never overlap');
+    'an over-full stack keeps the full-card step and the slot height — cards extend past the frame whole, never overlap');
 
   // The declaration alone drives this branch too: no holds, non-card
   // pieces — the stack still applies.
